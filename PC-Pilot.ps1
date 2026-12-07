@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.1.0 (GitHub pilot - first build)
+Version: 0.2.0 (responsiveness rebuild - see README)
 #>
 
 param(
@@ -47,10 +47,16 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.1.0"
+$script:PilotVersion = "0.2.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
+$script:Refreshing = $false
+$script:InAction = $false
+$script:CachedTempBytes = $null
+$script:CachedStartupCount = $null
+$script:SlowStatsAt = $null
+$script:TotalRamCache = $null
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -106,15 +112,14 @@ function Get-StartupCount {
 }
 
 function Get-SystemStats {
+    param([double]$CpuPct = 0)
     $os = Get-CimInstance Win32_OperatingSystem
-    $cs = Get-CimInstance Win32_ComputerSystem
-    $cpuLoad = 0
-    try {
-        $null = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples[0].CookedValue
-        Start-Sleep -Milliseconds 400
-        $cpuLoad = [math]::Round((Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples[0].CookedValue, 1)
-    } catch { $cpuLoad = 0 }
-    $totalRam = [double]$cs.TotalPhysicalMemory
+    $cpuLoad = $CpuPct
+    if ($null -eq $script:TotalRamCache) {
+        $cs = Get-CimInstance Win32_ComputerSystem
+        $script:TotalRamCache = [double]$cs.TotalPhysicalMemory
+    }
+    $totalRam = $script:TotalRamCache
     $freeRam = [double]$os.FreePhysicalMemory * 1KB
     $ramPct = 0
     if ($totalRam -gt 0) { $ramPct = [math]::Round((($totalRam - $freeRam) / $totalRam) * 100, 1) }
@@ -134,30 +139,69 @@ function Get-SystemStats {
 }
 
 function Get-ProcessRows {
+    # One pass only. Reading .Path (MainModule) for every process was a
+    # major source of lag in v0.1.0, so Path is left blank here and is
+    # filled in later only for the handful of rows actually displayed.
     $now = Get-Date
     $rows = @()
+    $newCpu = @{}
     foreach ($p in Get-Process) {
         $pct = 0
-        if ($p.CPU -ne $null -and $script:PrevTime -ne $null -and $script:PrevCpu.ContainsKey($p.Id)) {
-            $elapsed = ($now - $script:PrevTime).TotalSeconds
-            if ($elapsed -gt 0) {
-                $pct = [math]::Round((($p.CPU - $script:PrevCpu[$p.Id]) / $elapsed) * 100, 1)
-                if ($pct -lt 0) { $pct = 0 }
+        if ($p.CPU -ne $null) {
+            $newCpu[$p.Id] = $p.CPU
+            if ($script:PrevTime -ne $null -and $script:PrevCpu.ContainsKey($p.Id)) {
+                $elapsed = ($now - $script:PrevTime).TotalSeconds
+                if ($elapsed -gt 0) {
+                    $pct = [math]::Round((($p.CPU - $script:PrevCpu[$p.Id]) / $elapsed) * 100, 1)
+                    if ($pct -lt 0) { $pct = 0 }
+                }
             }
         }
-        $path = ""
-        try { $path = $p.Path } catch { $path = "" }
         $rows += [PSCustomObject]@{
             Id = $p.Id; Name = $p.ProcessName; CpuPct = $pct
-            RamBytes = [double]$p.WorkingSet64; Path = $path
+            RamBytes = [double]$p.WorkingSet64; Path = ""
         }
     }
-    $script:PrevCpu = @{}
-    foreach ($p in Get-Process) {
-        if ($p.CPU -ne $null) { $script:PrevCpu[$p.Id] = $p.CPU }
-    }
+    $script:PrevCpu = $newCpu
     $script:PrevTime = $now
     return $rows
+}
+
+function Fill-ProcessPaths {
+    param($Rows)
+    foreach ($r in $Rows) {
+        try {
+            $p = Get-Process -Id $r.Id -ErrorAction Stop
+            $r.Path = [string]$p.Path
+        } catch { $r.Path = "" }
+    }
+}
+
+function Get-TotalCpuPct {
+    param($Rows)
+    $cores = [int]$env:NUMBER_OF_PROCESSORS
+    if ($cores -lt 1) { $cores = 1 }
+    $sum = ($Rows | Measure-Object -Property CpuPct -Sum).Sum
+    $pct = [math]::Round($sum / $cores, 1)
+    if ($pct -gt 100) { $pct = 100 }
+    if ($pct -lt 0) { $pct = 0 }
+    return $pct
+}
+
+function Get-CachedTempBytes {
+    $now = Get-Date
+    if ($null -eq $script:CachedTempBytes -or $null -eq $script:SlowStatsAt -or (($now - $script:SlowStatsAt).TotalSeconds -ge 60)) {
+        $script:CachedTempBytes = Get-TempBytes
+        $script:SlowStatsAt = $now
+    }
+    return $script:CachedTempBytes
+}
+
+function Get-CachedStartupCount {
+    if ($null -eq $script:CachedStartupCount) {
+        $script:CachedStartupCount = Get-StartupCount
+    }
+    return $script:CachedStartupCount
 }
 
 function Get-Suggestions {
@@ -226,10 +270,11 @@ function Get-Suggestions {
 
 # ---------------------------------------------------------------- Snapshot
 if ($Snapshot) {
-    $stats = Get-SystemStats
     $null = Get-ProcessRows
     Start-Sleep -Seconds 1
     $rows = Get-ProcessRows
+    Fill-ProcessPaths ($rows | Sort-Object CpuPct -Descending | Select-Object -First 10)
+    $stats = Get-SystemStats -CpuPct (Get-TotalCpuPct $rows)
     $tempBytes = Get-TempBytes
     $startupCount = Get-StartupCount
     $lines = New-Object System.Collections.ArrayList
@@ -362,13 +407,23 @@ function Get-SelectedRow {
 
 function Confirm-Action {
     param([string]$Text)
+    $script:InAction = $true
     $r = [System.Windows.Forms.MessageBox]::Show($Text, "PC Pilot - are you sure?", "YesNo", "Warning")
+    $script:InAction = $false
     return ($r -eq "Yes")
 }
 
+function Show-NoSelection {
+    param([string]$Action)
+    Show-Log ($Action + ": nothing selected.")
+    [System.Windows.Forms.MessageBox]::Show("Select a process in the list first, then click the button again.", "PC Pilot")
+}
+
 function Refresh-Pilot {
-    $stats = Get-SystemStats
+    if ($script:Refreshing -or $script:InAction) { return }
+    $script:Refreshing = $true
     $rows = Get-ProcessRows
+    $stats = Get-SystemStats -CpuPct (Get-TotalCpuPct $rows)
     $lblStats.Text = ("CPU {0}%   |   RAM {1}%  ({2} of {3})   |   C: free {4}%  ({5})   |   Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours)
     $barCpu.Value = [math]::Min(100, [int]$stats.CpuPct)
     $barRam.Value = [math]::Min(100, [int]$stats.RamPct)
@@ -376,6 +431,7 @@ function Refresh-Pilot {
     $lblBars.Text = "Bars: CPU load  |  RAM used  |  Disk used.  Process CPU: 100% = one full core."
     $keepPid = $null
     if ($lv.SelectedItems.Count -gt 0) { $keepPid = $lv.SelectedItems[0].Text }
+    $lv.BeginUpdate()
     $lv.Items.Clear()
     $topCpu = $rows | Sort-Object CpuPct -Descending | Select-Object -First 15
     $topRam = $rows | Sort-Object RamBytes -Descending | Select-Object -First 15
@@ -384,6 +440,7 @@ function Refresh-Pilot {
     foreach ($r in @($topCpu) + @($topRam)) {
         if (-not $seen.ContainsKey($r.Id)) { $seen[$r.Id] = $true; $show += $r }
     }
+    Fill-ProcessPaths $show
     foreach ($r in ($show | Sort-Object RamBytes -Descending)) {
         $item = New-Object System.Windows.Forms.ListViewItem([string]$r.Id)
         [void]$item.SubItems.Add($r.Name)
@@ -393,17 +450,19 @@ function Refresh-Pilot {
         [void]$lv.Items.Add($item)
         if ($keepPid -and ([string]$r.Id -eq $keepPid)) { $item.Selected = $true }
     }
+    $lv.EndUpdate()
     $lbSug.Items.Clear()
-    foreach ($s in (Get-Suggestions $stats $rows (Get-TempBytes) (Get-StartupCount))) {
+    foreach ($s in (Get-Suggestions $stats $rows (Get-CachedTempBytes) (Get-CachedStartupCount))) {
         [void]$lbSug.Items.Add($s)
     }
+    $script:Refreshing = $false
 }
 
 $btnRefresh.Add_Click({ Refresh-Pilot })
 
 $btnEnd.Add_Click({
     $row = Get-SelectedRow
-    if ($null -eq $row) { Show-Log "End Selected: nothing selected."; return }
+    if ($null -eq $row) { Show-NoSelection "End Selected"; return }
     if (Test-Protected $row) {
         Show-Log ("BLOCKED: {0} (PID {1}) is on the protected list and cannot be ended here." -f $row.Name, $row.Id)
         [System.Windows.Forms.MessageBox]::Show(("{0} is protected - Windows or your remote session needs it. PC Pilot will not end it." -f $row.Name), "PC Pilot")
@@ -422,7 +481,7 @@ $btnEnd.Add_Click({
 
 $btnEndAll.Add_Click({
     $row = Get-SelectedRow
-    if ($null -eq $row) { Show-Log "End All Of Name: nothing selected."; return }
+    if ($null -eq $row) { Show-NoSelection "End All Of Name"; return }
     $targets = @(Get-Process -Name $row.Name | Where-Object { $_.Id -ne $PID -and $_.Id -gt 4 })
     if ($targets.Count -eq 0) { Show-Log ("No endable copies of {0} found." -f $row.Name); return }
     if ($script:ProtectedNames -contains $row.Name.ToLower()) {
@@ -442,7 +501,7 @@ $btnEndAll.Add_Click({
 
 $btnLower.Add_Click({
     $row = Get-SelectedRow
-    if ($null -eq $row) { Show-Log "Lower Priority: nothing selected."; return }
+    if ($null -eq $row) { Show-NoSelection "Lower Priority"; return }
     if (Test-Protected $row) { Show-Log ("BLOCKED: {0} is protected." -f $row.Name); return }
     try {
         $p = Get-Process -Id $row.Id -ErrorAction Stop
@@ -465,6 +524,8 @@ $btnTemp.Add_Click({
             if ((Get-ChildItem $d.FullName -Force | Measure-Object).Count -eq 0) { Remove-Item $d.FullName -Force -ErrorAction SilentlyContinue }
         }
         $after = Get-TempBytes
+        $script:CachedTempBytes = $after
+        $script:SlowStatsAt = Get-Date
         Show-Log ("Clean Temp done: reclaimed about {0}." -f (Format-Bytes ($before - $after)))
         Refresh-Pilot
     }
@@ -493,12 +554,11 @@ $btnTaskMgr.Add_Click({
 })
 
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 4000
+$timer.Interval = 5000
 $timer.Add_Tick({ Refresh-Pilot })
 
 $form.Add_Shown({
     $null = Get-ProcessRows
-    Start-Sleep -Seconds 1
     Refresh-Pilot
     $timer.Start()
     Show-Log ("PC Pilot v{0} started on {1}. Protected processes cannot be ended from here. Nothing happens without your click and confirmation." -f $script:PilotVersion, $env:COMPUTERNAME)
