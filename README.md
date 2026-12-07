@@ -23,6 +23,26 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.0
+
+The Processes tab catches up with the Graphs tab - a full
+visual cleanup, no behavior changes:
+
+- The pipe-separated stats line and the three chunky progress
+  bars are replaced by **stat tiles**: CPU, RAM, DISK C:, DRIVE
+  TEMP and UPTIME cards with a large value, a small sub-line,
+  and a thin colored bar (blue / purple / green) - the same
+  colors as the graphs.
+- The DRIVE TEMP tile shows the hottest reported drive with
+  every drive's temp in its sub-line (refreshed every 60 s),
+  and hides itself on machines that report no temperature.
+- The whole tab is dark like the Graphs tab: process list with
+  a custom dark column header, dark suggestions box, flat dark
+  buttons (Export for AI keeps a blue outline), muted history
+  label, and a dark console-style action log.
+- "Process CPU: 100% = one full core" moved into the
+  Suggestions header, where it belongs.
+
 ## What's new in v0.9.0
 
 More stats, in the same grid - and the honest temps:
@@ -226,7 +246,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.9.0
+git tag v0.10.0
 git push origin v0.1.0
 ```
 
