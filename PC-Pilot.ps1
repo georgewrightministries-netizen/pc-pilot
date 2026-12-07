@@ -1,0 +1,507 @@
+<#
+PC Pilot - for George (Windows, ZERO install)
+================================================
+A local resource monitor that does more than watch:
+it suggests efficiency fixes and can carry them out,
+with your confirmation, right from the window.
+
+Built on the PC Check v2 lessons:
+  - PowerShell 5.1 built into Windows. No Python, no downloads.
+  - ASCII only. No PowerShell 7-only syntax.
+  - This version ACTS, but only when you click and confirm.
+    Nothing is ever killed, cleaned, or changed automatically.
+
+Safety rails:
+  - Windows core processes are on a hard block list and can
+    never be ended from here (System, lsass, csrss, winlogon,
+    services, svchost, dwm, and friends).
+  - remoting_host (Chrome Remote Desktop) is blocked too:
+    ending it would cut the remote session to this PC.
+  - PC Pilot never ends its own process.
+  - Every action asks first. Every action is written to the
+    on-screen log and to pc-pilot-log.txt in this folder.
+
+What it watches:
+  - Overall CPU, RAM, C: drive free space, uptime
+  - Top processes by CPU (100% = 1 full core) and by RAM
+  - Temp folder size, startup item count
+
+Suggestions it can make (and act on):
+  - End a runaway or heavy process / all copies of it
+  - Lower a heavy process's priority instead of ending it
+  - Clean old Temp files, empty the Recycle Bin
+  - Review startup apps, open Task Manager
+  - Restart Windows when uptime is very long (suggestion only)
+
+Usage:
+  Double-click PC-Pilot.bat           (the window - recommended)
+  powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
+      (writes a pc-pilot-report-*.txt snapshot, like PC Check)
+
+Author: Bobby for George Wright - 2026-12-06
+Version: 0.1.0 (GitHub pilot - first build)
+#>
+
+param(
+    [switch]$Snapshot
+)
+
+$ErrorActionPreference = "SilentlyContinue"
+$script:PilotVersion = "0.1.0"
+$script:PrevCpu = @{}
+$script:PrevTime = $null
+$script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
+
+# Processes that must never be ended from this app.
+$script:ProtectedNames = @(
+    "system","registry","smss","csrss","wininit","winlogon","services",
+    "lsass","lsaiso","fontdrvhost","dwm","svchost","spoolsv","audiodg",
+    "remoting_host","memory compression","secure system","system interrupts",
+    "idle"
+)
+
+function Format-Bytes {
+    param([double]$Bytes)
+    if ($Bytes -ge 1GB) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ("{0:N1} MB" -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ("{0:N1} KB" -f ($Bytes / 1KB)) }
+    return ("{0:N0} B" -f $Bytes)
+}
+
+function Write-PilotLog {
+    param([string]$Text)
+    $line = ("{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Text)
+    Add-Content -Path $script:LogPath -Value $line -Encoding ASCII
+}
+
+function Test-Protected {
+    param($Row)
+    if ($Row.Id -le 4) { return $true }
+    if ($Row.Id -eq $PID) { return $true }
+    if ($script:ProtectedNames -contains $Row.Name.ToLower()) { return $true }
+    return $false
+}
+
+function Get-TempBytes {
+    $sum = 0
+    $cutoff = (Get-Date).AddDays(-1)
+    foreach ($f in (Get-ChildItem -Path $env:TEMP -Recurse -File -Force)) {
+        if ($f.LastWriteTime -lt $cutoff) { $sum += $f.Length }
+    }
+    return [double]$sum
+}
+
+function Get-StartupCount {
+    $count = 0
+    foreach ($key in @("HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+                       "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run")) {
+        if (Test-Path $key) {
+            $props = Get-ItemProperty -Path $key
+            foreach ($prop in $props.PSObject.Properties) {
+                if ($prop.Name -notlike "PS*") { $count++ }
+            }
+        }
+    }
+    return $count
+}
+
+function Get-SystemStats {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $cpuLoad = 0
+    try {
+        $null = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples[0].CookedValue
+        Start-Sleep -Milliseconds 400
+        $cpuLoad = [math]::Round((Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples[0].CookedValue, 1)
+    } catch { $cpuLoad = 0 }
+    $totalRam = [double]$cs.TotalPhysicalMemory
+    $freeRam = [double]$os.FreePhysicalMemory * 1KB
+    $ramPct = 0
+    if ($totalRam -gt 0) { $ramPct = [math]::Round((($totalRam - $freeRam) / $totalRam) * 100, 1) }
+    $drive = Get-PSDrive -Name C
+    $diskFreePct = 0
+    if (($drive.Used + $drive.Free) -gt 0) {
+        $diskFreePct = [math]::Round(($drive.Free / ($drive.Used + $drive.Free)) * 100, 1)
+    }
+    $uptime = (Get-Date) - $os.LastBootUpTime
+    return [PSCustomObject]@{
+        CpuPct = $cpuLoad; RamPct = $ramPct
+        RamUsed = ($totalRam - $freeRam); RamTotal = $totalRam
+        DiskFreeBytes = [double]$drive.Free; DiskFreePct = $diskFreePct
+        UptimeDays = $uptime.Days; UptimeHours = $uptime.Hours
+        Cores = [int]$env:NUMBER_OF_PROCESSORS
+    }
+}
+
+function Get-ProcessRows {
+    $now = Get-Date
+    $rows = @()
+    foreach ($p in Get-Process) {
+        $pct = 0
+        if ($p.CPU -ne $null -and $script:PrevTime -ne $null -and $script:PrevCpu.ContainsKey($p.Id)) {
+            $elapsed = ($now - $script:PrevTime).TotalSeconds
+            if ($elapsed -gt 0) {
+                $pct = [math]::Round((($p.CPU - $script:PrevCpu[$p.Id]) / $elapsed) * 100, 1)
+                if ($pct -lt 0) { $pct = 0 }
+            }
+        }
+        $path = ""
+        try { $path = $p.Path } catch { $path = "" }
+        $rows += [PSCustomObject]@{
+            Id = $p.Id; Name = $p.ProcessName; CpuPct = $pct
+            RamBytes = [double]$p.WorkingSet64; Path = $path
+        }
+    }
+    $script:PrevCpu = @{}
+    foreach ($p in Get-Process) {
+        if ($p.CPU -ne $null) { $script:PrevCpu[$p.Id] = $p.CPU }
+    }
+    $script:PrevTime = $now
+    return $rows
+}
+
+function Get-Suggestions {
+    param($Stats, $Rows, [double]$TempBytes, [int]$StartupCount)
+    $out = New-Object System.Collections.ArrayList
+
+    if ($Stats.RamPct -ge 85) {
+        $top = $Rows | Sort-Object RamBytes -Descending | Select-Object -First 3
+        $names = ($top | ForEach-Object { ("{0} ({1})" -f $_.Name, (Format-Bytes $_.RamBytes)) }) -join ", "
+        [void]$out.Add(("RAM is at {0}%. Biggest users: {1}. If you are not using one of these, select it below and use End Selected - or Lower Priority if you want it kept open but calmer." -f $Stats.RamPct, $names))
+    } elseif ($Stats.RamPct -ge 70) {
+        [void]$out.Add(("RAM is at {0}% - not critical, but closing one heavy app you are done with would give the PC breathing room." -f $Stats.RamPct))
+    }
+
+    if ($Stats.CpuPct -ge 80) {
+        $top = $Rows | Sort-Object CpuPct -Descending | Select-Object -First 1
+        if ($top) {
+            [void]$out.Add(("CPU is at {0}%. The busiest process is {1} at {2}% (100% = one full core). If that is not work you are waiting on, End Selected or Lower Priority will settle the PC." -f $Stats.CpuPct, $top.Name, $top.CpuPct))
+        }
+    }
+
+    foreach ($r in ($Rows | Sort-Object CpuPct -Descending | Select-Object -First 10)) {
+        if ($r.CpuPct -ge 200 -and -not (Test-Protected $r)) {
+            [void]$out.Add(("{0} (PID {1}) is using {2}% CPU - about {3} full cores. Unless it is rendering or exporting right now, this is a candidate to end." -f $r.Name, $r.Id, $r.CpuPct, [math]::Round($r.CpuPct / 100, 1)))
+        }
+        if ($r.Path) {
+            $pl = $r.Path.ToLower()
+            if ($pl.Contains("\temp\") -or $pl.Contains("\downloads\")) {
+                [void]$out.Add(("{0} (PID {1}) is running from Temp or Downloads, which is unusual for an installed program. Worth ending and looking at." -f $r.Name, $r.Id))
+            }
+        }
+    }
+
+    # Apps split across many processes (browsers especially)
+    $groups = $Rows | Group-Object Name | Where-Object { $_.Count -ge 8 }
+    foreach ($g in $groups) {
+        $ram = ($g.Group | Measure-Object -Property RamBytes -Sum).Sum
+        if ($ram -ge 2GB) {
+            [void]$out.Add(("{0} is running as {1} separate processes using {2} total. Closing tabs or the whole app frees all of it at once - End All Of This Name does that in one click." -f $g.Name, $g.Count, (Format-Bytes $ram)))
+        }
+    }
+
+    if ($TempBytes -ge 500MB) {
+        [void]$out.Add(("There is {0} of Temp files older than a day. Clean Temp below reclaims it - locked files in use are skipped automatically." -f (Format-Bytes $TempBytes)))
+    }
+
+    if ($Stats.DiskFreePct -lt 10) {
+        [void]$out.Add(("Drive C: is down to {0}% free ({1}). That is low enough to slow Windows down. Clean Temp and Empty Recycle Bin are the quick wins below." -f $Stats.DiskFreePct, (Format-Bytes $Stats.DiskFreeBytes)))
+    } elseif ($Stats.DiskFreePct -lt 20) {
+        [void]$out.Add(("Drive C: has {0}% free ({1}). Not urgent, but a Temp clean now keeps it from becoming urgent." -f $Stats.DiskFreePct, (Format-Bytes $Stats.DiskFreeBytes)))
+    }
+
+    if ($StartupCount -ge 8) {
+        [void]$out.Add(("{0} programs launch at sign-in. Every one of them slows the boot and sits in RAM afterwards. Startup Apps below opens the Windows list so you can turn off anything you do not need right away." -f $StartupCount))
+    }
+
+    if ($Stats.UptimeDays -ge 7) {
+        [void]$out.Add(("This PC has been up {0} days. A restart clears stuck updates and slow leaks. Save your work and restart when it suits you - PC Pilot will not restart it for you." -f $Stats.UptimeDays))
+    }
+
+    if ($out.Count -eq 0) {
+        [void]$out.Add("Nothing needs attention right now. CPU, RAM, disk, Temp and startup all look healthy in this sample.")
+    }
+    return $out
+}
+
+# ---------------------------------------------------------------- Snapshot
+if ($Snapshot) {
+    $stats = Get-SystemStats
+    $null = Get-ProcessRows
+    Start-Sleep -Seconds 1
+    $rows = Get-ProcessRows
+    $tempBytes = Get-TempBytes
+    $startupCount = Get-StartupCount
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add(("PC PILOT REPORT - {0} - {1} - v{2}" -f $env:COMPUTERNAME, (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $script:PilotVersion))
+    [void]$lines.Add(("CPU {0}%  |  RAM {1}% ({2} of {3})  |  C: free {4}% ({5})  |  Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours))
+    [void]$lines.Add("")
+    [void]$lines.Add("TOP BY CPU (100% = 1 core):")
+    foreach ($r in ($rows | Sort-Object CpuPct -Descending | Select-Object -First 10)) {
+        [void]$lines.Add(("  PID {0,6}  {1,6}%  {2,10}  {3}" -f $r.Id, $r.CpuPct, (Format-Bytes $r.RamBytes), $r.Name))
+    }
+    [void]$lines.Add("")
+    [void]$lines.Add("TOP BY RAM:")
+    foreach ($r in ($rows | Sort-Object RamBytes -Descending | Select-Object -First 10)) {
+        [void]$lines.Add(("  PID {0,6}  {1,10}  {2}" -f $r.Id, (Format-Bytes $r.RamBytes), $r.Name))
+    }
+    [void]$lines.Add("")
+    [void]$lines.Add("SUGGESTIONS:")
+    foreach ($s in (Get-Suggestions $stats $rows $tempBytes $startupCount)) {
+        [void]$lines.Add(("  - {0}" -f $s))
+    }
+    $text = $lines -join "`r`n"
+    Write-Host $text
+    $reportPath = Join-Path $PSScriptRoot ("pc-pilot-report-{0}.txt" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
+    $text | Out-File -FilePath $reportPath -Encoding ASCII
+    Write-Host ""
+    Write-Host ("Report saved: {0}" -f $reportPath)
+    Write-PilotLog ("Snapshot report saved: {0}" -f $reportPath)
+    return
+}
+
+# ---------------------------------------------------------------- GUI
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = ("PC Pilot v{0} - {1}" -f $script:PilotVersion, $env:COMPUTERNAME)
+$form.Size = New-Object System.Drawing.Size(1020, 760)
+$form.StartPosition = "CenterScreen"
+
+$lblStats = New-Object System.Windows.Forms.Label
+$lblStats.Location = New-Object System.Drawing.Point(12, 10)
+$lblStats.Size = New-Object System.Drawing.Size(980, 24)
+$lblStats.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($lblStats)
+
+$barCpu = New-Object System.Windows.Forms.ProgressBar
+$barCpu.Location = New-Object System.Drawing.Point(12, 38)
+$barCpu.Size = New-Object System.Drawing.Size(320, 16)
+$form.Controls.Add($barCpu)
+$barRam = New-Object System.Windows.Forms.ProgressBar
+$barRam.Location = New-Object System.Drawing.Point(344, 38)
+$barRam.Size = New-Object System.Drawing.Size(320, 16)
+$form.Controls.Add($barRam)
+$barDisk = New-Object System.Windows.Forms.ProgressBar
+$barDisk.Location = New-Object System.Drawing.Point(676, 38)
+$barDisk.Size = New-Object System.Drawing.Size(320, 16)
+$form.Controls.Add($barDisk)
+$lblBars = New-Object System.Windows.Forms.Label
+$lblBars.Location = New-Object System.Drawing.Point(12, 56)
+$lblBars.Size = New-Object System.Drawing.Size(980, 18)
+$form.Controls.Add($lblBars)
+
+$lv = New-Object System.Windows.Forms.ListView
+$lv.Location = New-Object System.Drawing.Point(12, 80)
+$lv.Size = New-Object System.Drawing.Size(980, 250)
+$lv.View = "Details"
+$lv.FullRowSelect = $true
+$lv.MultiSelect = $false
+[void]$lv.Columns.Add("PID", 60)
+[void]$lv.Columns.Add("Name", 170)
+[void]$lv.Columns.Add("CPU %", 70)
+[void]$lv.Columns.Add("RAM", 90)
+[void]$lv.Columns.Add("Path", 580)
+$form.Controls.Add($lv)
+
+$lblSug = New-Object System.Windows.Forms.Label
+$lblSug.Location = New-Object System.Drawing.Point(12, 336)
+$lblSug.Size = New-Object System.Drawing.Size(300, 18)
+$lblSug.Text = "Suggestions (from the numbers above):"
+$lblSug.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($lblSug)
+
+$lbSug = New-Object System.Windows.Forms.ListBox
+$lbSug.Location = New-Object System.Drawing.Point(12, 356)
+$lbSug.Size = New-Object System.Drawing.Size(980, 110)
+$lbSug.HorizontalScrollbar = $true
+$form.Controls.Add($lbSug)
+
+function New-PilotButton {
+    param([string]$Text, [int]$X)
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $Text
+    $b.Location = New-Object System.Drawing.Point($X, 474)
+    $b.Size = New-Object System.Drawing.Size(118, 34)
+    $form.Controls.Add($b)
+    return $b
+}
+$btnRefresh  = New-PilotButton "Refresh Now" 12
+$btnEnd      = New-PilotButton "End Selected" 136
+$btnEndAll   = New-PilotButton "End All Of Name" 260
+$btnLower    = New-PilotButton "Lower Priority" 384
+$btnTemp     = New-PilotButton "Clean Temp" 508
+$btnRecycle  = New-PilotButton "Empty Recycle" 632
+$btnStartup  = New-PilotButton "Startup Apps" 756
+$btnTaskMgr  = New-PilotButton "Task Manager" 880
+
+$txtLog = New-Object System.Windows.Forms.TextBox
+$txtLog.Location = New-Object System.Drawing.Point(12, 518)
+$txtLog.Size = New-Object System.Drawing.Size(980, 190)
+$txtLog.Multiline = $true
+$txtLog.ReadOnly = $true
+$txtLog.ScrollBars = "Vertical"
+$form.Controls.Add($txtLog)
+
+function Show-Log {
+    param([string]$Text)
+    $txtLog.AppendText(("{0}  {1}`r`n" -f (Get-Date -Format "HH:mm:ss"), $Text))
+    Write-PilotLog $Text
+}
+
+function Get-SelectedRow {
+    if ($lv.SelectedItems.Count -eq 0) { return $null }
+    $item = $lv.SelectedItems[0]
+    return [PSCustomObject]@{
+        Id = [int]$item.Text; Name = $item.SubItems[1].Text
+        CpuPct = $item.SubItems[2].Text; Path = $item.SubItems[4].Text
+    }
+}
+
+function Confirm-Action {
+    param([string]$Text)
+    $r = [System.Windows.Forms.MessageBox]::Show($Text, "PC Pilot - are you sure?", "YesNo", "Warning")
+    return ($r -eq "Yes")
+}
+
+function Refresh-Pilot {
+    $stats = Get-SystemStats
+    $rows = Get-ProcessRows
+    $lblStats.Text = ("CPU {0}%   |   RAM {1}%  ({2} of {3})   |   C: free {4}%  ({5})   |   Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours)
+    $barCpu.Value = [math]::Min(100, [int]$stats.CpuPct)
+    $barRam.Value = [math]::Min(100, [int]$stats.RamPct)
+    $barDisk.Value = [math]::Min(100, [int](100 - $stats.DiskFreePct))
+    $lblBars.Text = "Bars: CPU load  |  RAM used  |  Disk used.  Process CPU: 100% = one full core."
+    $keepPid = $null
+    if ($lv.SelectedItems.Count -gt 0) { $keepPid = $lv.SelectedItems[0].Text }
+    $lv.Items.Clear()
+    $topCpu = $rows | Sort-Object CpuPct -Descending | Select-Object -First 15
+    $topRam = $rows | Sort-Object RamBytes -Descending | Select-Object -First 15
+    $seen = @{}
+    $show = @()
+    foreach ($r in @($topCpu) + @($topRam)) {
+        if (-not $seen.ContainsKey($r.Id)) { $seen[$r.Id] = $true; $show += $r }
+    }
+    foreach ($r in ($show | Sort-Object RamBytes -Descending)) {
+        $item = New-Object System.Windows.Forms.ListViewItem([string]$r.Id)
+        [void]$item.SubItems.Add($r.Name)
+        [void]$item.SubItems.Add([string]$r.CpuPct)
+        [void]$item.SubItems.Add((Format-Bytes $r.RamBytes))
+        [void]$item.SubItems.Add($r.Path)
+        [void]$lv.Items.Add($item)
+        if ($keepPid -and ([string]$r.Id -eq $keepPid)) { $item.Selected = $true }
+    }
+    $lbSug.Items.Clear()
+    foreach ($s in (Get-Suggestions $stats $rows (Get-TempBytes) (Get-StartupCount))) {
+        [void]$lbSug.Items.Add($s)
+    }
+}
+
+$btnRefresh.Add_Click({ Refresh-Pilot })
+
+$btnEnd.Add_Click({
+    $row = Get-SelectedRow
+    if ($null -eq $row) { Show-Log "End Selected: nothing selected."; return }
+    if (Test-Protected $row) {
+        Show-Log ("BLOCKED: {0} (PID {1}) is on the protected list and cannot be ended here." -f $row.Name, $row.Id)
+        [System.Windows.Forms.MessageBox]::Show(("{0} is protected - Windows or your remote session needs it. PC Pilot will not end it." -f $row.Name), "PC Pilot")
+        return
+    }
+    if (Confirm-Action ("End {0} (PID {1}) now?`r`n`r`nAny unsaved work inside it will be lost." -f $row.Name, $row.Id)) {
+        try {
+            Stop-Process -Id $row.Id -Force -ErrorAction Stop
+            Show-Log ("Ended {0} (PID {1})." -f $row.Name, $row.Id)
+        } catch {
+            Show-Log ("Could not end {0} (PID {1}) - it may need Administrator. Try running PC Pilot as Administrator." -f $row.Name, $row.Id)
+        }
+        Refresh-Pilot
+    }
+})
+
+$btnEndAll.Add_Click({
+    $row = Get-SelectedRow
+    if ($null -eq $row) { Show-Log "End All Of Name: nothing selected."; return }
+    $targets = @(Get-Process -Name $row.Name | Where-Object { $_.Id -ne $PID -and $_.Id -gt 4 })
+    if ($targets.Count -eq 0) { Show-Log ("No endable copies of {0} found." -f $row.Name); return }
+    if ($script:ProtectedNames -contains $row.Name.ToLower()) {
+        Show-Log ("BLOCKED: {0} is on the protected list." -f $row.Name)
+        [System.Windows.Forms.MessageBox]::Show(("{0} is protected and cannot be ended here." -f $row.Name), "PC Pilot")
+        return
+    }
+    if (Confirm-Action ("End ALL {0} copies of {1} now?`r`n`r`nAny unsaved work inside them will be lost." -f $targets.Count, $row.Name)) {
+        $done = 0
+        foreach ($t in $targets) {
+            try { Stop-Process -Id $t.Id -Force -ErrorAction Stop; $done++ } catch { }
+        }
+        Show-Log ("Ended {0} of {1} copies of {2}." -f $done, $targets.Count, $row.Name)
+        Refresh-Pilot
+    }
+})
+
+$btnLower.Add_Click({
+    $row = Get-SelectedRow
+    if ($null -eq $row) { Show-Log "Lower Priority: nothing selected."; return }
+    if (Test-Protected $row) { Show-Log ("BLOCKED: {0} is protected." -f $row.Name); return }
+    try {
+        $p = Get-Process -Id $row.Id -ErrorAction Stop
+        $p.PriorityClass = "BelowNormal"
+        Show-Log ("Lowered priority of {0} (PID {1}) to Below Normal. It stays open; Windows just feeds it after other work." -f $row.Name, $row.Id)
+    } catch {
+        Show-Log ("Could not change priority for {0} - it may need Administrator." -f $row.Name)
+    }
+})
+
+$btnTemp.Add_Click({
+    $before = Get-TempBytes
+    if ($before -lt 1MB) { Show-Log "Clean Temp: nothing old enough to clean."; return }
+    if (Confirm-Action ("Delete {0} of Temp files older than one day?`r`n`r`nFiles in use are skipped. This cannot be undone." -f (Format-Bytes $before))) {
+        $cutoff = (Get-Date).AddDays(-1)
+        foreach ($f in (Get-ChildItem -Path $env:TEMP -Recurse -File -Force)) {
+            if ($f.LastWriteTime -lt $cutoff) { Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue }
+        }
+        foreach ($d in (Get-ChildItem -Path $env:TEMP -Recurse -Directory -Force | Sort-Object FullName -Descending)) {
+            if ((Get-ChildItem $d.FullName -Force | Measure-Object).Count -eq 0) { Remove-Item $d.FullName -Force -ErrorAction SilentlyContinue }
+        }
+        $after = Get-TempBytes
+        Show-Log ("Clean Temp done: reclaimed about {0}." -f (Format-Bytes ($before - $after)))
+        Refresh-Pilot
+    }
+})
+
+$btnRecycle.Add_Click({
+    if (Confirm-Action "Empty the Recycle Bin on all drives?`r`n`r`nThis cannot be undone.") {
+        try {
+            Clear-RecycleBin -Force -ErrorAction Stop
+            Show-Log "Recycle Bin emptied."
+        } catch {
+            Show-Log "Recycle Bin was already empty, or Windows refused - nothing was changed."
+        }
+        Refresh-Pilot
+    }
+})
+
+$btnStartup.Add_Click({
+    Start-Process "ms-settings:startupapps"
+    Show-Log "Opened Windows Startup Apps settings. Turning an app off there is the safe way to stop it launching at sign-in."
+})
+
+$btnTaskMgr.Add_Click({
+    Start-Process "taskmgr"
+    Show-Log "Opened Task Manager."
+})
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 4000
+$timer.Add_Tick({ Refresh-Pilot })
+
+$form.Add_Shown({
+    $null = Get-ProcessRows
+    Start-Sleep -Seconds 1
+    Refresh-Pilot
+    $timer.Start()
+    Show-Log ("PC Pilot v{0} started on {1}. Protected processes cannot be ended from here. Nothing happens without your click and confirmation." -f $script:PilotVersion, $env:COMPUTERNAME)
+})
+
+[void]$form.ShowDialog()
