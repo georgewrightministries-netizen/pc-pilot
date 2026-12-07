@@ -23,6 +23,19 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.6.1
+
+Graphs polish, from George's screenshot of v0.6.0 on the Mini:
+
+- Strip titles moved **inside** each graph (top-left). Docked
+  outside, the second row's titles floated in the gap below the
+  first row and the first row's titles were clipped off the top.
+  Inside is safe now that the small graphs carry no axis numbers.
+- **One color for all CPU graphs** - a translucent steel blue
+  with a solid blue edge, Task Manager style - and one translucent
+  purple for RAM. The bright-pastel rainbow is gone.
+- Gridlines dropped to faint light gray; axis lines gray.
+
 ## What's new in v0.6.0
 
 The Graphs tab is rebuilt in the layout George pointed to -
@@ -158,7 +171,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.6.0
+git tag v0.6.1
 git push origin v0.1.0
 ```
 
