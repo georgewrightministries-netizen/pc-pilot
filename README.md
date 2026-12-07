@@ -23,6 +23,23 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.4.0
+
+A **Graphs tab** next to the Processes tab, with two live charts
+covering the same rolling last 60 minutes as the history/export:
+
+- **CPU** - a thick total-CPU line plus one thin line per core
+  (4 on a 4-core PC, 12 on a 12-core PC), from persistent .NET
+  performance-counter objects created and primed once at startup,
+  then read each refresh - no per-refresh counter setup, so the
+  graphs do not reintroduce the v0.1.0 lag pattern.
+- **RAM** - percent used over time.
+
+Per-core values are also stored in every history sample, and the
+Export for AI CSV gains a `per_core_cpu_pct` column. If the counters
+are unavailable on a machine, the app still runs: the CPU graph
+falls back to the process-based total and the RAM graph continues.
+
 ## What's new in v0.3.0
 
 An **Export for AI** button. While PC Pilot runs, it keeps a light
@@ -101,7 +118,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.3.0
+git tag v0.4.0
 git push origin v0.1.0
 ```
 
