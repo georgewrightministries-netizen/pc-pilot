@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.4.0 (adds live Graphs tab with per-core CPU - see README)
+Version: 0.5.0 (Graphs tab: one stacked graph per core - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.4.0"
+$script:PilotVersion = "0.5.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -268,24 +268,62 @@ function Get-CpuCounterSample {
 function Init-ChartSeries {
     if ($script:ChartsReady) { return }
     $ct = [System.Windows.Forms.DataVisualization.Charting.SeriesChartType]::FastLine
+    $dt = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
+    $coreCount = $script:CoreCounters.Count
+    $areaCount = $coreCount + 2
+    $chart.Palette = [System.Windows.Forms.DataVisualization.Charting.ChartColorPalette]::BrightPastel
+    $chart.Height = $areaCount * 110
+    $chart.Width = $graphPanel.ClientSize.Width - 24
+    $smallFont = New-Object System.Drawing.Font("Segoe UI", 7)
+
+    # Build the stacked areas: TOTAL CPU, one per core, then RAM.
+    $areaNames = @("TotalCpu")
+    for ($i = 0; $i -lt $coreCount; $i++) { $areaNames += ("Core{0}" -f $i) }
+    $areaNames += "Ram"
+    $labels = @("TOTAL CPU")
+    for ($i = 0; $i -lt $coreCount; $i++) { $labels += ("CORE {0}" -f $i) }
+    $labels += "RAM USED"
+    for ($a = 0; $a -lt $areaCount; $a++) {
+        $area = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
+        $area.Name = $areaNames[$a]
+        $area.AxisY.Minimum = 0
+        $area.AxisY.Maximum = 100
+        $area.AxisY.LabelStyle.Font = $smallFont
+        $area.AxisX.LabelStyle.Format = "HH:mm:ss"
+        if ($a -lt ($areaCount - 1)) { $area.AxisX.LabelStyle.Enabled = $false }
+        $area.Position.Auto = $false
+        $area.Position.X = 0
+        $area.Position.Width = 100
+        $area.Position.Y = $a * (100 / $areaCount)
+        $area.Position.Height = (100 / $areaCount) - 1
+        $chart.ChartAreas.Add($area)
+        $title = New-Object System.Windows.Forms.DataVisualization.Charting.Title
+        $title.Text = $labels[$a]
+        $title.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
+        $title.Alignment = [System.Drawing.ContentAlignment]::TopLeft
+        $title.DockedToChartArea = $areaNames[$a]
+        $title.IsDockedInsideChartArea = $true
+        $chart.Titles.Add($title)
+    }
+
     $s = New-Object System.Windows.Forms.DataVisualization.Charting.Series
     $s.Name = "Total CPU"
     $s.ChartType = $ct
-    $s.ChartArea = "CPU"
-    $s.BorderWidth = 3
-    $s.XValueType = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
-    $s.LegendText = "Total CPU"
+    $s.ChartArea = "TotalCpu"
+    $s.BorderWidth = 2
+    $s.XValueType = $dt
+    $s.IsVisibleInLegend = $false
     $chart.Series.Add($s)
     $script:CpuSeriesTotal = $s
     $list = @()
-    for ($i = 0; $i -lt $script:CoreCounters.Count; $i++) {
+    for ($i = 0; $i -lt $coreCount; $i++) {
         $cs = New-Object System.Windows.Forms.DataVisualization.Charting.Series
         $cs.Name = ("Core {0}" -f $i)
         $cs.ChartType = $ct
-        $cs.ChartArea = "CPU"
-        $cs.BorderWidth = 1
-        $cs.XValueType = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
-        $cs.LegendText = ("Core {0}" -f $i)
+        $cs.ChartArea = ("Core{0}" -f $i)
+        $cs.BorderWidth = 2
+        $cs.XValueType = $dt
+        $cs.IsVisibleInLegend = $false
         $chart.Series.Add($cs)
         $list += $cs
     }
@@ -293,9 +331,9 @@ function Init-ChartSeries {
     $rs = New-Object System.Windows.Forms.DataVisualization.Charting.Series
     $rs.Name = "RAM %"
     $rs.ChartType = $ct
-    $rs.ChartArea = "RAM"
+    $rs.ChartArea = "Ram"
     $rs.BorderWidth = 2
-    $rs.XValueType = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
+    $rs.XValueType = $dt
     $rs.IsVisibleInLegend = $false
     $chart.Series.Add($rs)
     $script:RamSeries = $rs
@@ -534,36 +572,20 @@ $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
 $tabMain.Controls.Add($txtLog)
 
+$graphPanel = New-Object System.Windows.Forms.Panel
+$graphPanel.Dock = "Fill"
+$graphPanel.AutoScroll = $true
+$tabGraphs.Controls.Add($graphPanel)
+
 $chart = New-Object System.Windows.Forms.DataVisualization.Charting.Chart
-$chart.Dock = "Fill"
-$areaCpu = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
-$areaCpu.Name = "CPU"
-$areaCpu.AxisY.Minimum = 0
-$areaCpu.AxisY.Maximum = 100
-$areaCpu.AxisY.Title = "% CPU"
-$areaCpu.AxisX.LabelStyle.Format = "HH:mm:ss"
-$areaCpu.Position.Auto = $false
-$areaCpu.Position.X = 0
-$areaCpu.Position.Y = 0
-$areaCpu.Position.Width = 100
-$areaCpu.Position.Height = 58
-$chart.ChartAreas.Add($areaCpu)
-$areaRam = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
-$areaRam.Name = "RAM"
-$areaRam.AxisY.Minimum = 0
-$areaRam.AxisY.Maximum = 100
-$areaRam.AxisY.Title = "% RAM used"
-$areaRam.AxisX.LabelStyle.Format = "HH:mm:ss"
-$areaRam.Position.Auto = $false
-$areaRam.Position.X = 0
-$areaRam.Position.Y = 58
-$areaRam.Position.Width = 100
-$areaRam.Position.Height = 42
-$chart.ChartAreas.Add($areaRam)
-$legend = New-Object System.Windows.Forms.DataVisualization.Charting.Legend
-$legend.Docking = [System.Windows.Forms.DataVisualization.Charting.Docking]::Top
-$chart.Legends.Add($legend)
-$tabGraphs.Controls.Add($chart)
+$chart.Dock = "Top"
+$chart.Height = 220
+$graphPanel.Controls.Add($chart)
+$graphPanel.Add_Resize({
+    if ($chart.Width -ne ($graphPanel.ClientSize.Width - 24)) {
+        $chart.Width = $graphPanel.ClientSize.Width - 24
+    }
+})
 
 function Show-Log {
     param([string]$Text)
