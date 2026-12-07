@@ -23,6 +23,17 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.5.0
+
+The Graphs tab is decluttered per George's device feedback: instead
+of every core drawn on one shared chart, each graph now has its own
+strip, stacked top to bottom - **TOTAL CPU**, then **CORE 0, CORE 1,
+...** one strip per core, then **RAM USED** at the bottom. Each
+strip is labeled inside its own graph, there is no legend, each
+strip is about 110 px tall, and the tab scrolls on many-core PCs
+(the main PC shows 14 strips). Same data, same rolling 60 minutes,
+same counters underneath.
+
 ## What's new in v0.4.0
 
 A **Graphs tab** next to the Processes tab, with two live charts
@@ -118,7 +129,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.4.0
+git tag v0.5.0
 git push origin v0.1.0
 ```
 
