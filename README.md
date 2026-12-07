@@ -23,6 +23,21 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.5.1
+
+Graphs layout fix, from George's screenshot of v0.5.0 on the main
+PC (the strips worked, but the presentation did not):
+
+- Every strip's plot rectangle is now set manually and identically,
+  so the last strip (RAM) is no longer squished by the chart's
+  automatic layout.
+- Strip titles moved out of the plot into their own header band,
+  so they no longer overlap the 100% axis label.
+- Gaps between strips tightened.
+- Each strip's title now carries its live value - "CORE 8 - 42%",
+  "RAM USED - 40%" - updated every refresh, so a strip is
+  identifiable even when the tab is scrolled halfway.
+
 ## What's new in v0.5.0
 
 The Graphs tab is decluttered per George's device feedback: instead
@@ -129,7 +144,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.5.0
+git tag v0.5.1
 git push origin v0.1.0
 ```
 
