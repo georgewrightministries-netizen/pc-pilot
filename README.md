@@ -10,9 +10,14 @@ all PC Pilot needs. No Python, no downloads, no account, no cloud.
 ## Run it
 
 1. Unzip the release (or clone this repo).
-2. Double-click **`PC-Pilot.bat`**.
-   - Better: right-click → **Run as administrator** (some processes can
-     only be ended or re-prioritized by an administrator).
+2. Double-click **`Start-PC-Pilot.vbs`**.
+   - This is the normal way to start PC Pilot now: it runs
+     elevated (Windows may show its UAC prompt) and starts
+     PowerShell completely hidden - no black console box.
+   - `PC-Pilot.bat` still works as a fallback: it starts
+     PowerShell hidden and exits right away (its own window may
+     flash for a moment). Right-click -> Run as administrator
+     gives the fullest results there too.
 3. If Windows shows "Windows protected your PC" (SmartScreen) → **More
    info** → **Run anyway**. That appears because the file is new and
    unsigned, not because it failed a scan.
@@ -22,6 +27,17 @@ Headless snapshot (like the old PC Check report):
 ```
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
+
+## What's new in v0.10.1
+
+- **No more black box.** The old .bat ran PowerShell inside a
+  cmd window that stayed open the whole session. New launcher
+  **Start-PC-Pilot.vbs**: double-click it and only the PC Pilot
+  window appears (PowerShell starts hidden, elevated via the
+  usual UAC prompt). The .bat remains as a fallback and now
+  also starts PowerShell hidden and exits immediately.
+- The DRIVE TEMP tile's sub-line uses short drive names
+  ("TWSC 54C   TOSHIBA 28C") so it no longer truncates.
 
 ## What's new in v0.10.0
 
@@ -246,7 +262,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.0
+git tag v0.10.1
 git push origin v0.1.0
 ```
 
