@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.5.0 (Graphs tab: one stacked graph per core - see README)
+Version: 0.5.1 (Graphs layout fix: manual plot areas, header titles - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.5.0"
+$script:PilotVersion = "0.5.1"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -68,6 +68,8 @@ $script:ChartsReady = $false
 $script:CoreSeries = @()
 $script:CpuSeriesTotal = $null
 $script:RamSeries = $null
+$script:ChartTitles = @()
+$script:ChartLabels = @()
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -283,6 +285,8 @@ function Init-ChartSeries {
     $labels = @("TOTAL CPU")
     for ($i = 0; $i -lt $coreCount; $i++) { $labels += ("CORE {0}" -f $i) }
     $labels += "RAM USED"
+    $script:ChartLabels = $labels
+    $titleList = @()
     for ($a = 0; $a -lt $areaCount; $a++) {
         $area = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
         $area.Name = $areaNames[$a]
@@ -295,16 +299,23 @@ function Init-ChartSeries {
         $area.Position.X = 0
         $area.Position.Width = 100
         $area.Position.Y = $a * (100 / $areaCount)
-        $area.Position.Height = (100 / $areaCount) - 1
+        $area.Position.Height = (100 / $areaCount) - 0.3
+        $area.InnerPlotPosition.Auto = $false
+        $area.InnerPlotPosition.X = 7
+        $area.InnerPlotPosition.Y = 20
+        $area.InnerPlotPosition.Width = 91
+        $area.InnerPlotPosition.Height = 72
         $chart.ChartAreas.Add($area)
         $title = New-Object System.Windows.Forms.DataVisualization.Charting.Title
         $title.Text = $labels[$a]
         $title.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
         $title.Alignment = [System.Drawing.ContentAlignment]::TopLeft
         $title.DockedToChartArea = $areaNames[$a]
-        $title.IsDockedInsideChartArea = $true
+        $title.IsDockedInsideChartArea = $false
         $chart.Titles.Add($title)
+        $titleList += $title
     }
+    $script:ChartTitles = $titleList
 
     $s = New-Object System.Windows.Forms.DataVisualization.Charting.Series
     $s.Name = "Total CPU"
@@ -360,6 +371,16 @@ function Update-Charts {
     }
     [void]$script:RamSeries.Points.AddXY($Sample.Time, $Sample.RamPct)
     Trim-Series $script:RamSeries
+    if ($script:ChartTitles.Count -gt 0) {
+        $script:ChartTitles[0].Text = ("{0} - {1}%" -f $script:ChartLabels[0], $totalVal)
+        for ($i = 0; $i -lt $script:CoreSeries.Count; $i++) {
+            if ($i -lt $Sample.Cores.Count) {
+                $script:ChartTitles[$i + 1].Text = ("{0} - {1}%" -f $script:ChartLabels[$i + 1], $Sample.Cores[$i])
+            }
+        }
+        $ramIdx = $script:ChartTitles.Count - 1
+        $script:ChartTitles[$ramIdx].Text = ("{0} - {1}%" -f $script:ChartLabels[$ramIdx], $Sample.RamPct)
+    }
 }
 
 function Get-Suggestions {
