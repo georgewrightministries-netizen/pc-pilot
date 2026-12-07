@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.3.0 (adds Export for AI - see README)
+Version: 0.4.0 (adds live Graphs tab with per-core CPU - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.3.0"
+$script:PilotVersion = "0.4.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -61,6 +61,13 @@ $script:History = New-Object System.Collections.ArrayList
 $script:LastStats = $null
 $script:LastRows = $null
 $script:LastSuggestions = @()
+$script:CoreCounters = @()
+$script:TotalCounter = $null
+$script:CountersReady = $false
+$script:ChartsReady = $false
+$script:CoreSeries = @()
+$script:CpuSeriesTotal = $null
+$script:RamSeries = $null
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -208,6 +215,115 @@ function Get-CachedStartupCount {
     return $script:CachedStartupCount
 }
 
+function Init-CpuCounters {
+    # Create one persistent .NET performance counter per core (plus the
+    # _Total counter) ONCE, prime each with a first read, and afterwards
+    # just call NextValue() per refresh. Creating counter objects per
+    # refresh - or shelling to Get-Counter - was the v0.1.0 lag pattern.
+    try {
+        $cat = New-Object System.Diagnostics.PerformanceCounterCategory("Processor")
+        $names = @($cat.GetInstanceNames())
+        $coreNames = @($names | Where-Object { $_ -ne "_Total" } | Sort-Object { [int]$_ })
+        $list = @()
+        foreach ($n in $coreNames) {
+            $pc = New-Object System.Diagnostics.PerformanceCounter("Processor", "% Processor Time", $n, $true)
+            $null = $pc.NextValue()
+            $list += $pc
+        }
+        $script:CoreCounters = $list
+        if ($names -contains "_Total") {
+            $script:TotalCounter = New-Object System.Diagnostics.PerformanceCounter("Processor", "% Processor Time", "_Total", $true)
+            $null = $script:TotalCounter.NextValue()
+        }
+        $script:CountersReady = $true
+    } catch {
+        $script:CountersReady = $false
+    }
+}
+
+function Get-CpuCounterSample {
+    $total = $null
+    $cores = @()
+    if ($script:CountersReady) {
+        try {
+            if ($null -ne $script:TotalCounter) {
+                $total = [math]::Round($script:TotalCounter.NextValue(), 1)
+                if ($total -gt 100) { $total = 100 }
+                if ($total -lt 0) { $total = 0 }
+            }
+            foreach ($pc in $script:CoreCounters) {
+                $v = [math]::Round($pc.NextValue(), 1)
+                if ($v -gt 100) { $v = 100 }
+                if ($v -lt 0) { $v = 0 }
+                $cores += $v
+            }
+        } catch {
+            $total = $null
+            $cores = @()
+        }
+    }
+    return [PSCustomObject]@{ Total = $total; Cores = $cores }
+}
+
+function Init-ChartSeries {
+    if ($script:ChartsReady) { return }
+    $ct = [System.Windows.Forms.DataVisualization.Charting.SeriesChartType]::FastLine
+    $s = New-Object System.Windows.Forms.DataVisualization.Charting.Series
+    $s.Name = "Total CPU"
+    $s.ChartType = $ct
+    $s.ChartArea = "CPU"
+    $s.BorderWidth = 3
+    $s.XValueType = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
+    $s.LegendText = "Total CPU"
+    $chart.Series.Add($s)
+    $script:CpuSeriesTotal = $s
+    $list = @()
+    for ($i = 0; $i -lt $script:CoreCounters.Count; $i++) {
+        $cs = New-Object System.Windows.Forms.DataVisualization.Charting.Series
+        $cs.Name = ("Core {0}" -f $i)
+        $cs.ChartType = $ct
+        $cs.ChartArea = "CPU"
+        $cs.BorderWidth = 1
+        $cs.XValueType = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
+        $cs.LegendText = ("Core {0}" -f $i)
+        $chart.Series.Add($cs)
+        $list += $cs
+    }
+    $script:CoreSeries = $list
+    $rs = New-Object System.Windows.Forms.DataVisualization.Charting.Series
+    $rs.Name = "RAM %"
+    $rs.ChartType = $ct
+    $rs.ChartArea = "RAM"
+    $rs.BorderWidth = 2
+    $rs.XValueType = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
+    $rs.IsVisibleInLegend = $false
+    $chart.Series.Add($rs)
+    $script:RamSeries = $rs
+    $script:ChartsReady = $true
+}
+
+function Trim-Series {
+    param($Series)
+    while ($Series.Points.Count -gt 720) { $Series.Points.RemoveAt(0) }
+}
+
+function Update-Charts {
+    param($Sample)
+    if (-not $script:ChartsReady) { return }
+    $totalVal = $Sample.CpuPct
+    if ($null -ne $Sample.CounterTotal) { $totalVal = $Sample.CounterTotal }
+    [void]$script:CpuSeriesTotal.Points.AddXY($Sample.Time, $totalVal)
+    Trim-Series $script:CpuSeriesTotal
+    for ($i = 0; $i -lt $script:CoreSeries.Count; $i++) {
+        if ($i -lt $Sample.Cores.Count) {
+            [void]$script:CoreSeries[$i].Points.AddXY($Sample.Time, $Sample.Cores[$i])
+            Trim-Series $script:CoreSeries[$i]
+        }
+    }
+    [void]$script:RamSeries.Points.AddXY($Sample.Time, $Sample.RamPct)
+    Trim-Series $script:RamSeries
+}
+
 function Get-Suggestions {
     param($Stats, $Rows, [double]$TempBytes, [int]$StartupCount)
     $out = New-Object System.Collections.ArrayList
@@ -312,6 +428,7 @@ if ($Snapshot) {
 # ---------------------------------------------------------------- GUI
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms.DataVisualization
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $form = New-Object System.Windows.Forms.Form
@@ -319,28 +436,39 @@ $form.Text = ("PC Pilot v{0} - {1}" -f $script:PilotVersion, $env:COMPUTERNAME)
 $form.Size = New-Object System.Drawing.Size(1020, 760)
 $form.StartPosition = "CenterScreen"
 
+$tabs = New-Object System.Windows.Forms.TabControl
+$tabs.Location = New-Object System.Drawing.Point(4, 4)
+$tabs.Size = New-Object System.Drawing.Size(1012, 752)
+$form.Controls.Add($tabs)
+$tabMain = New-Object System.Windows.Forms.TabPage
+$tabMain.Text = "Processes"
+$tabs.TabPages.Add($tabMain)
+$tabGraphs = New-Object System.Windows.Forms.TabPage
+$tabGraphs.Text = "Graphs"
+$tabs.TabPages.Add($tabGraphs)
+
 $lblStats = New-Object System.Windows.Forms.Label
 $lblStats.Location = New-Object System.Drawing.Point(12, 10)
 $lblStats.Size = New-Object System.Drawing.Size(980, 24)
 $lblStats.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
-$form.Controls.Add($lblStats)
+$tabMain.Controls.Add($lblStats)
 
 $barCpu = New-Object System.Windows.Forms.ProgressBar
 $barCpu.Location = New-Object System.Drawing.Point(12, 38)
 $barCpu.Size = New-Object System.Drawing.Size(320, 16)
-$form.Controls.Add($barCpu)
+$tabMain.Controls.Add($barCpu)
 $barRam = New-Object System.Windows.Forms.ProgressBar
 $barRam.Location = New-Object System.Drawing.Point(344, 38)
 $barRam.Size = New-Object System.Drawing.Size(320, 16)
-$form.Controls.Add($barRam)
+$tabMain.Controls.Add($barRam)
 $barDisk = New-Object System.Windows.Forms.ProgressBar
 $barDisk.Location = New-Object System.Drawing.Point(676, 38)
 $barDisk.Size = New-Object System.Drawing.Size(320, 16)
-$form.Controls.Add($barDisk)
+$tabMain.Controls.Add($barDisk)
 $lblBars = New-Object System.Windows.Forms.Label
 $lblBars.Location = New-Object System.Drawing.Point(12, 56)
 $lblBars.Size = New-Object System.Drawing.Size(980, 18)
-$form.Controls.Add($lblBars)
+$tabMain.Controls.Add($lblBars)
 
 $lv = New-Object System.Windows.Forms.ListView
 $lv.Location = New-Object System.Drawing.Point(12, 80)
@@ -353,20 +481,20 @@ $lv.MultiSelect = $false
 [void]$lv.Columns.Add("CPU %", 70)
 [void]$lv.Columns.Add("RAM", 90)
 [void]$lv.Columns.Add("Path", 580)
-$form.Controls.Add($lv)
+$tabMain.Controls.Add($lv)
 
 $lblSug = New-Object System.Windows.Forms.Label
 $lblSug.Location = New-Object System.Drawing.Point(12, 336)
 $lblSug.Size = New-Object System.Drawing.Size(300, 18)
 $lblSug.Text = "Suggestions (from the numbers above):"
 $lblSug.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
-$form.Controls.Add($lblSug)
+$tabMain.Controls.Add($lblSug)
 
 $lbSug = New-Object System.Windows.Forms.ListBox
 $lbSug.Location = New-Object System.Drawing.Point(12, 356)
 $lbSug.Size = New-Object System.Drawing.Size(980, 110)
 $lbSug.HorizontalScrollbar = $true
-$form.Controls.Add($lbSug)
+$tabMain.Controls.Add($lbSug)
 
 function New-PilotButton {
     param([string]$Text, [int]$X)
@@ -374,7 +502,7 @@ function New-PilotButton {
     $b.Text = $Text
     $b.Location = New-Object System.Drawing.Point($X, 474)
     $b.Size = New-Object System.Drawing.Size(118, 34)
-    $form.Controls.Add($b)
+    $tabMain.Controls.Add($b)
     return $b
 }
 $btnRefresh  = New-PilotButton "Refresh Now" 12
@@ -390,13 +518,13 @@ $btnExport = New-Object System.Windows.Forms.Button
 $btnExport.Text = "Export for AI"
 $btnExport.Location = New-Object System.Drawing.Point(12, 514)
 $btnExport.Size = New-Object System.Drawing.Size(180, 34)
-$form.Controls.Add($btnExport)
+$tabMain.Controls.Add($btnExport)
 
 $lblHistory = New-Object System.Windows.Forms.Label
 $lblHistory.Location = New-Object System.Drawing.Point(204, 522)
 $lblHistory.Size = New-Object System.Drawing.Size(788, 18)
 $lblHistory.Text = "Recording for export: 0 samples kept (last 60 minutes, only while PC Pilot is open)"
-$form.Controls.Add($lblHistory)
+$tabMain.Controls.Add($lblHistory)
 
 $txtLog = New-Object System.Windows.Forms.TextBox
 $txtLog.Location = New-Object System.Drawing.Point(12, 556)
@@ -404,7 +532,38 @@ $txtLog.Size = New-Object System.Drawing.Size(980, 152)
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
-$form.Controls.Add($txtLog)
+$tabMain.Controls.Add($txtLog)
+
+$chart = New-Object System.Windows.Forms.DataVisualization.Charting.Chart
+$chart.Dock = "Fill"
+$areaCpu = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
+$areaCpu.Name = "CPU"
+$areaCpu.AxisY.Minimum = 0
+$areaCpu.AxisY.Maximum = 100
+$areaCpu.AxisY.Title = "% CPU"
+$areaCpu.AxisX.LabelStyle.Format = "HH:mm:ss"
+$areaCpu.Position.Auto = $false
+$areaCpu.Position.X = 0
+$areaCpu.Position.Y = 0
+$areaCpu.Position.Width = 100
+$areaCpu.Position.Height = 58
+$chart.ChartAreas.Add($areaCpu)
+$areaRam = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
+$areaRam.Name = "RAM"
+$areaRam.AxisY.Minimum = 0
+$areaRam.AxisY.Maximum = 100
+$areaRam.AxisY.Title = "% RAM used"
+$areaRam.AxisX.LabelStyle.Format = "HH:mm:ss"
+$areaRam.Position.Auto = $false
+$areaRam.Position.X = 0
+$areaRam.Position.Y = 58
+$areaRam.Position.Width = 100
+$areaRam.Position.Height = 42
+$chart.ChartAreas.Add($areaRam)
+$legend = New-Object System.Windows.Forms.DataVisualization.Charting.Legend
+$legend.Docking = [System.Windows.Forms.DataVisualization.Charting.Docking]::Top
+$chart.Legends.Add($legend)
+$tabGraphs.Controls.Add($chart)
 
 function Show-Log {
     param([string]$Text)
@@ -460,10 +619,15 @@ function Refresh-Pilot {
     }
     $topCpuStr = (($topCpu | Select-Object -First 5 | ForEach-Object { ("{0}({1}) {2}%" -f $_.Name, $_.Id, $_.CpuPct) }) -join " | ")
     $topRamStr = (($topRam | Select-Object -First 5 | ForEach-Object { ("{0}({1}) {2} MB" -f $_.Name, $_.Id, [math]::Round($_.RamBytes / 1MB, 0)) }) -join " | ")
-    [void]$script:History.Add([PSCustomObject]@{
+    $counterSample = Get-CpuCounterSample
+    $sample = [PSCustomObject]@{
         Time = Get-Date; CpuPct = $stats.CpuPct; RamPct = $stats.RamPct
         DiskFreePct = $stats.DiskFreePct; TopCpu = $topCpuStr; TopRam = $topRamStr
-    })
+        CounterTotal = $counterSample.Total; Cores = $counterSample.Cores
+        CoreStr = (($counterSample.Cores | ForEach-Object { [string]$_ }) -join " | ")
+    }
+    [void]$script:History.Add($sample)
+    Update-Charts $sample
     while ($script:History.Count -gt 720) { $script:History.RemoveAt(0) }
     $lblHistory.Text = ("Recording for export: {0} samples kept (last 60 minutes, only while PC Pilot is open)" -f $script:History.Count)
     Fill-ProcessPaths $show
@@ -540,9 +704,9 @@ function Export-ForAI {
         [void]$lines.Add("## Time series (CSV)")
         [void]$lines.Add("")
         [void]$lines.Add('```csv')
-        [void]$lines.Add("timestamp,cpu_pct,ram_pct,disk_free_pct,top_cpu_processes,top_ram_processes")
+        [void]$lines.Add("timestamp,cpu_pct,ram_pct,disk_free_pct,per_core_cpu_pct,top_cpu_processes,top_ram_processes")
         foreach ($h in $script:History) {
-            [void]$lines.Add(("{0},{1},{2},{3},{4},{5}" -f $h.Time.ToString("yyyy-MM-dd HH:mm:ss"), $h.CpuPct, $h.RamPct, $h.DiskFreePct, $h.TopCpu, $h.TopRam))
+            [void]$lines.Add(("{0},{1},{2},{3},{4},{5},{6}" -f $h.Time.ToString("yyyy-MM-dd HH:mm:ss"), $h.CpuPct, $h.RamPct, $h.DiskFreePct, $h.CoreStr, $h.TopCpu, $h.TopRam))
         }
         [void]$lines.Add('```')
         [void]$lines.Add("")
@@ -665,6 +829,8 @@ $timer.Add_Tick({ Refresh-Pilot })
 
 $form.Add_Shown({
     $null = Get-ProcessRows
+    Init-CpuCounters
+    Init-ChartSeries
     Refresh-Pilot
     $timer.Start()
     Show-Log ("PC Pilot v{0} started on {1}. Protected processes cannot be ended from here. Nothing happens without your click and confirmation." -f $script:PilotVersion, $env:COMPUTERNAME)
