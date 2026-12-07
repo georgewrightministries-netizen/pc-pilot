@@ -28,6 +28,20 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.8
+
+- **The clearance fix now covers every graph, by arithmetic.**
+  George spotted the same title-crowding on Core 8: v0.10.7
+  widened the gap, but on short cells that was only a few
+  pixels - a near-max trace could still touch its title. Now
+  every percentage axis tops out at 120, so a full 100% value
+  rides at 83% of plot height; every plot starts at 32% of
+  its cell with 60% height; and percentage values are clamped
+  at 100 before plotting. The highest any trace can now
+  reach is about 42% down its cell - the title band is
+  unreachable on every graph, on any machine. Trade-off: the
+  traces ride a little lower and flatter.
+
 ## What's new in v0.10.7
 
 - **The network "spike in the header" is fixed - and the
@@ -334,7 +348,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.7
+git tag v0.10.8
 git push origin v0.1.0
 ```
 
