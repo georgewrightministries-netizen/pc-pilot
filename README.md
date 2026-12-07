@@ -28,6 +28,16 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.6
+
+- **The diagnostic now actually logs.** v0.10.5's log lines
+  were addressed to a helper that does not exist in this app
+  (Write-Log); the app's logger is Show-Log, and PowerShell
+  quietly carried on without it - which is why the v0.10.5
+  export's log held only the start lines. Same NET diagnostic
+  lines, now sent through Show-Log so they land in the log
+  box, the log file, and every export.
+
 ## What's new in v0.10.5
 
 - **Diagnostic build for the network header overshoot.** The
@@ -308,7 +318,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.5
+git tag v0.10.6
 git push origin v0.1.0
 ```
 
