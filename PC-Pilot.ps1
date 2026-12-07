@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.0 (Processes tab redesign: dark stat tiles - see README)
+Version: 0.10.1 (Invisible launcher; temp tile sub-line shortened - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.0"
+$script:PilotVersion = "0.10.1"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -1092,7 +1092,7 @@ function Refresh-Pilot {
         $maxTemp = $null
         foreach ($d in (Get-DiskInfoCached)) {
             if ($d.TempC -ge 0) {
-                $tempParts += ("{0} {1}C" -f $d.Name, $d.TempC)
+                $tempParts += ("{0} {1}C" -f ($d.Name -split ' ')[0], $d.TempC)
                 if ($null -eq $maxTemp -or $d.TempC -gt $maxTemp) { $maxTemp = $d.TempC }
             }
         }
