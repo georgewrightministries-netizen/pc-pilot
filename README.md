@@ -28,6 +28,16 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.3
+
+- **Plot no longer runs into the header.** George spotted the
+  NETWORK fill climbing into its title: network is the one
+  graph whose axis tops out at its own peak, so the trace
+  rode the ceiling. Two fixes: every graph's plot now starts
+  lower (more clearance under the title), and the network
+  axis gets 25% headroom above the peak so its trace never
+  touches the top.
+
 ## What's new in v0.10.2
 
 - **Graph traces fixed for the main PC.** On GEORGE the graph
@@ -274,7 +284,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.2
+git tag v0.10.3
 git push origin v0.1.0
 ```
 
