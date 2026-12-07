@@ -28,6 +28,18 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.4
+
+- **Network spike can no longer paint into the header.** On
+  GEORGE an early network burst still drew above the plot
+  into the title (the Mini was clean). Network is the only
+  unbounded series - disk and GPU values are clamped at the
+  source, percentages cannot exceed their axis - so the
+  plotted network value is now clamped to the axis ceiling
+  actually in effect (read back from the axis after setting
+  it), whatever that ceiling is. A point can never draw
+  above its plot again.
+
 ## What's new in v0.10.3
 
 - **Plot no longer runs into the header.** George spotted the
@@ -284,7 +296,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.3
+git tag v0.10.4
 git push origin v0.1.0
 ```
 
