@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.2.0 (responsiveness rebuild - see README)
+Version: 0.3.0 (adds Export for AI - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.2.0"
+$script:PilotVersion = "0.3.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -57,6 +57,10 @@ $script:CachedTempBytes = $null
 $script:CachedStartupCount = $null
 $script:SlowStatsAt = $null
 $script:TotalRamCache = $null
+$script:History = New-Object System.Collections.ArrayList
+$script:LastStats = $null
+$script:LastRows = $null
+$script:LastSuggestions = @()
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -382,9 +386,21 @@ $btnRecycle  = New-PilotButton "Empty Recycle" 632
 $btnStartup  = New-PilotButton "Startup Apps" 756
 $btnTaskMgr  = New-PilotButton "Task Manager" 880
 
+$btnExport = New-Object System.Windows.Forms.Button
+$btnExport.Text = "Export for AI"
+$btnExport.Location = New-Object System.Drawing.Point(12, 514)
+$btnExport.Size = New-Object System.Drawing.Size(180, 34)
+$form.Controls.Add($btnExport)
+
+$lblHistory = New-Object System.Windows.Forms.Label
+$lblHistory.Location = New-Object System.Drawing.Point(204, 522)
+$lblHistory.Size = New-Object System.Drawing.Size(788, 18)
+$lblHistory.Text = "Recording for export: 0 samples kept (last 60 minutes, only while PC Pilot is open)"
+$form.Controls.Add($lblHistory)
+
 $txtLog = New-Object System.Windows.Forms.TextBox
-$txtLog.Location = New-Object System.Drawing.Point(12, 518)
-$txtLog.Size = New-Object System.Drawing.Size(980, 190)
+$txtLog.Location = New-Object System.Drawing.Point(12, 556)
+$txtLog.Size = New-Object System.Drawing.Size(980, 152)
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
@@ -424,6 +440,8 @@ function Refresh-Pilot {
     $script:Refreshing = $true
     $rows = Get-ProcessRows
     $stats = Get-SystemStats -CpuPct (Get-TotalCpuPct $rows)
+    $script:LastStats = $stats
+    $script:LastRows = $rows
     $lblStats.Text = ("CPU {0}%   |   RAM {1}%  ({2} of {3})   |   C: free {4}%  ({5})   |   Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours)
     $barCpu.Value = [math]::Min(100, [int]$stats.CpuPct)
     $barRam.Value = [math]::Min(100, [int]$stats.RamPct)
@@ -440,6 +458,14 @@ function Refresh-Pilot {
     foreach ($r in @($topCpu) + @($topRam)) {
         if (-not $seen.ContainsKey($r.Id)) { $seen[$r.Id] = $true; $show += $r }
     }
+    $topCpuStr = (($topCpu | Select-Object -First 5 | ForEach-Object { ("{0}({1}) {2}%" -f $_.Name, $_.Id, $_.CpuPct) }) -join " | ")
+    $topRamStr = (($topRam | Select-Object -First 5 | ForEach-Object { ("{0}({1}) {2} MB" -f $_.Name, $_.Id, [math]::Round($_.RamBytes / 1MB, 0)) }) -join " | ")
+    [void]$script:History.Add([PSCustomObject]@{
+        Time = Get-Date; CpuPct = $stats.CpuPct; RamPct = $stats.RamPct
+        DiskFreePct = $stats.DiskFreePct; TopCpu = $topCpuStr; TopRam = $topRamStr
+    })
+    while ($script:History.Count -gt 720) { $script:History.RemoveAt(0) }
+    $lblHistory.Text = ("Recording for export: {0} samples kept (last 60 minutes, only while PC Pilot is open)" -f $script:History.Count)
     Fill-ProcessPaths $show
     foreach ($r in ($show | Sort-Object RamBytes -Descending)) {
         $item = New-Object System.Windows.Forms.ListViewItem([string]$r.Id)
@@ -452,13 +478,93 @@ function Refresh-Pilot {
     }
     $lv.EndUpdate()
     $lbSug.Items.Clear()
-    foreach ($s in (Get-Suggestions $stats $rows (Get-CachedTempBytes) (Get-CachedStartupCount))) {
+    $script:LastSuggestions = @(Get-Suggestions $stats $rows (Get-CachedTempBytes) (Get-CachedStartupCount))
+    foreach ($s in $script:LastSuggestions) {
         [void]$lbSug.Items.Add($s)
     }
     $script:Refreshing = $false
 }
 
+
+function Export-ForAI {
+    if ($script:InAction) { return }
+    if ($null -eq $script:LastStats -or $script:History.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show("No samples yet - give PC Pilot a few seconds to record, then export again.", "PC Pilot")
+        return
+    }
+    $script:InAction = $true
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $stats = $script:LastStats
+        $rows = $script:LastRows
+        $first = $script:History[0]
+        $last = $script:History[$script:History.Count - 1]
+        $avgCpu = [math]::Round(($script:History | Measure-Object -Property CpuPct -Average).Average, 1)
+        $peakCpu = ($script:History | Measure-Object -Property CpuPct -Maximum).Maximum
+        $avgRam = [math]::Round(($script:History | Measure-Object -Property RamPct -Average).Average, 1)
+        $peakRam = ($script:History | Measure-Object -Property RamPct -Maximum).Maximum
+        $lines = New-Object System.Collections.ArrayList
+        [void]$lines.Add("# PC Pilot Performance Export")
+        [void]$lines.Add("")
+        [void]$lines.Add(("Exported: {0}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss")))
+        [void]$lines.Add(("Computer: {0}" -f $env:COMPUTERNAME))
+        [void]$lines.Add(("Windows: {0} (Build {1})" -f $os.Caption, $os.BuildNumber))
+        [void]$lines.Add(("Processor cores: {0}" -f $stats.Cores))
+        [void]$lines.Add(("Total RAM: {0}" -f (Format-Bytes $stats.RamTotal)))
+        [void]$lines.Add(("Uptime at export: {0} days, {1} hours" -f $stats.UptimeDays, $stats.UptimeHours))
+        [void]$lines.Add(("PC Pilot version: {0}" -f $script:PilotVersion))
+        [void]$lines.Add("")
+        [void]$lines.Add("## Recording summary")
+        [void]$lines.Add("")
+        [void]$lines.Add(("Period: {0} to {1} ({2} samples, one every ~5 seconds, last 60 minutes kept)" -f $first.Time.ToString("yyyy-MM-dd HH:mm:ss"), $last.Time.ToString("yyyy-MM-dd HH:mm:ss"), $script:History.Count))
+        [void]$lines.Add(("CPU: average {0}%, peak {1}%" -f $avgCpu, $peakCpu))
+        [void]$lines.Add(("RAM: average {0}%, peak {1}%" -f $avgRam, $peakRam))
+        [void]$lines.Add(("At export: CPU {0}%, RAM {1}% ({2} of {3}), C: free {4}% ({5})" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes)))
+        [void]$lines.Add("")
+        [void]$lines.Add("## Top processes at export (by CPU, 100% = one full core)")
+        [void]$lines.Add("")
+        foreach ($r in ($rows | Sort-Object CpuPct -Descending | Select-Object -First 10)) {
+            [void]$lines.Add(("- {0} (PID {1}): CPU {2}%, RAM {3}" -f $r.Name, $r.Id, $r.CpuPct, (Format-Bytes $r.RamBytes)))
+        }
+        [void]$lines.Add("")
+        [void]$lines.Add("## Top processes at export (by RAM)")
+        [void]$lines.Add("")
+        foreach ($r in ($rows | Sort-Object RamBytes -Descending | Select-Object -First 10)) {
+            [void]$lines.Add(("- {0} (PID {1}): RAM {2}, CPU {3}%" -f $r.Name, $r.Id, (Format-Bytes $r.RamBytes), $r.CpuPct))
+        }
+        [void]$lines.Add("")
+        [void]$lines.Add("## PC Pilot suggestions at export")
+        [void]$lines.Add("")
+        foreach ($s in $script:LastSuggestions) { [void]$lines.Add(("- {0}" -f $s)) }
+        [void]$lines.Add("")
+        [void]$lines.Add("## Time series (CSV)")
+        [void]$lines.Add("")
+        [void]$lines.Add('```csv')
+        [void]$lines.Add("timestamp,cpu_pct,ram_pct,disk_free_pct,top_cpu_processes,top_ram_processes")
+        foreach ($h in $script:History) {
+            [void]$lines.Add(("{0},{1},{2},{3},{4},{5}" -f $h.Time.ToString("yyyy-MM-dd HH:mm:ss"), $h.CpuPct, $h.RamPct, $h.DiskFreePct, $h.TopCpu, $h.TopRam))
+        }
+        [void]$lines.Add('```')
+        [void]$lines.Add("")
+        [void]$lines.Add("## Recent PC Pilot action log")
+        [void]$lines.Add("")
+        if (Test-Path $script:LogPath) {
+            foreach ($l in (Get-Content -Path $script:LogPath -Tail 30)) { [void]$lines.Add($l) }
+        } else {
+            [void]$lines.Add("(no actions logged yet)")
+        }
+        $path = Join-Path $PSScriptRoot ("pc-pilot-export-{0}.md" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
+        ($lines -join "`r`n") | Out-File -FilePath $path -Encoding ASCII
+        Show-Log ("Exported performance file for AI analysis: {0}" -f $path)
+        [System.Windows.Forms.MessageBox]::Show(("Saved:`r`n{0}`r`n`r`nUpload that file to the AI you want to analyze it." -f $path), "PC Pilot - Export for AI")
+    } finally {
+        $script:InAction = $false
+    }
+}
+
 $btnRefresh.Add_Click({ Refresh-Pilot })
+
+$btnExport.Add_Click({ Export-ForAI })
 
 $btnEnd.Add_Click({
     $row = Get-SelectedRow
