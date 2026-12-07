@@ -23,9 +23,25 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.2.0
+
+v0.1.0's refresh did too much work on the window's own thread every
+4 seconds: it slept on a CPU counter, walked the whole Temp folder,
+and read the file path of every process. The window felt frozen and
+button clicks queued up behind the refresh, so they looked dead.
+
+v0.2.0 keeps the same features and safety rails, with a lighter
+refresh: CPU comes from the process sample itself (no counter, no
+sleep), Temp and startup counts are cached for 60 seconds, process
+file paths are read only for the rows actually shown, the process
+list is read in one pass, redraws are batched, and the timer can no
+longer re-enter while a refresh or a confirmation dialog is open.
+Buttons now also pop a message when nothing is selected, instead of
+only writing to the log.
+
 ## What it shows
 
-- Overall CPU, RAM, C: free space, and uptime, refreshed every 4 seconds
+- Overall CPU, RAM, C: free space, and uptime, refreshed every 5 seconds
 - The top processes by CPU (100% = one full core) and by RAM
 - Plain-language suggestions computed from those numbers: heavy RAM users,
   runaway CPU, apps split across many processes, old Temp files, low disk,
@@ -72,7 +88,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.1.0
+git tag v0.2.0
 git push origin v0.1.0
 ```
 
