@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.2 (Graph traces: fixed scrolling window instead of clock-time axis - see README)
+Version: 0.10.3 (Graph plot clearance below titles; network axis headroom - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.2"
+$script:PilotVersion = "0.10.3"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -337,9 +337,9 @@ function Init-ChartSeries {
         $area.Position.Height = (100 / $rows) - 0.6
         $area.InnerPlotPosition.Auto = $false
         $area.InnerPlotPosition.X = 3
-        $area.InnerPlotPosition.Y = 18
+        $area.InnerPlotPosition.Y = 24
         $area.InnerPlotPosition.Width = 94
-        $area.InnerPlotPosition.Height = 76
+        $area.InnerPlotPosition.Height = 70
         $chart.ChartAreas.Add($area)
         $title = New-Object System.Windows.Forms.DataVisualization.Charting.Title
         $title.Text = $labels[$a]
@@ -690,7 +690,7 @@ function Update-Charts {
     }
     if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
         if ($Sample.NetKBs -gt $script:NetPeakKBs) { $script:NetPeakKBs = $Sample.NetKBs }
-        try { $chart.ChartAreas["Network"].AxisY.Maximum = [math]::Max(10, $script:NetPeakKBs) } catch { }
+        try { $chart.ChartAreas["Network"].AxisY.Maximum = [math]::Max(10, $script:NetPeakKBs * 1.25) } catch { }
         [void]$script:NetSeries.Points.AddXY($gx, $Sample.NetKBs)
         Trim-Series $script:NetSeries
     }
