@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.7.0 (Graphs: half height, dark background - see README)
+Version: 0.8.0 (Click a graph to inspect it - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.7.0"
+$script:PilotVersion = "0.8.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -70,6 +70,7 @@ $script:CpuSeriesTotal = $null
 $script:RamSeries = $null
 $script:ChartTitles = @()
 $script:ChartLabels = @()
+$script:SelectedGraph = ""
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -365,6 +366,79 @@ function Init-ChartSeries {
     $script:ChartsReady = $true
 }
 
+function Select-Graph {
+    param([string]$AreaName)
+    $script:SelectedGraph = $AreaName
+    foreach ($a in $chart.ChartAreas) {
+        if ($a.Name -eq $AreaName) { $a.BackColor = [System.Drawing.Color]::FromArgb(255, 38, 44, 56) }
+        else { $a.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33) }
+    }
+    Update-CorePanel
+}
+
+function Update-CorePanel {
+    if ($null -eq $lvCore) { return }
+    $sel = $script:SelectedGraph
+    $lvCore.BeginUpdate()
+    try {
+        $lvCore.Items.Clear()
+        if ([string]::IsNullOrEmpty($sel)) {
+            $lblCoreInfo.Text = "Click any graph above to inspect it."
+            return
+        }
+        $rows = @()
+        if ($null -ne $script:LastRows) { $rows = @($script:LastRows) }
+        $coreCount = $script:CoreCounters.Count
+        if ($coreCount -lt 1) { $coreCount = [Environment]::ProcessorCount }
+        $allMask = [int64]0
+        for ($b = 0; $b -lt $coreCount; $b++) { $allMask = $allMask -bor ([int64]1 -shl $b) }
+        if ($sel -eq "Ram") {
+            $lblCoreInfo.Text = "RAM USED - the processes holding the most memory right now."
+            foreach ($r in @($rows | Sort-Object RamBytes -Descending | Select-Object -First 15)) {
+                $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
+                [void]$it.SubItems.Add([string]$r.CpuPct)
+                [void]$it.SubItems.Add([string][math]::Round($r.RamBytes / 1MB, 0))
+                [void]$it.SubItems.Add("")
+                [void]$lvCore.Items.Add($it)
+            }
+            return
+        }
+        $coreIdx = -1
+        if ($sel -match '^Core(\d+)$') { $coreIdx = [int]$Matches[1] }
+        if ($coreIdx -ge 0) {
+            $lblCoreInfo.Text = ("CORE {0} - Windows moves threads between cores many times a second, so no process lives on one core. Below: the processes using CPU in the latest sample that are allowed to run on Core {0} (most allow every core)." -f $coreIdx)
+        } else {
+            $lblCoreInfo.Text = "TOTAL CPU - the processes using CPU in the latest sample."
+        }
+        $shown = 0
+        foreach ($r in @($rows | Sort-Object CpuPct -Descending | Select-Object -First 40)) {
+            if ($shown -ge 15) { break }
+            $mask = $null
+            try { $mask = (Get-Process -Id $r.Id -ErrorAction Stop).ProcessorAffinity.ToInt64() } catch { $mask = $null }
+            if ($coreIdx -ge 0 -and $null -ne $mask) {
+                if (($mask -band ([int64]1 -shl $coreIdx)) -eq 0) { continue }
+            }
+            $affText = "Unknown"
+            if ($null -ne $mask) {
+                if ($mask -eq $allMask) { $affText = "All cores" }
+                else {
+                    $parts = @()
+                    for ($b = 0; $b -lt $coreCount; $b++) { if (($mask -band ([int64]1 -shl $b)) -ne 0) { $parts += $b } }
+                    $affText = "Cores " + ($parts -join ", ")
+                }
+            }
+            $it = New-Object System.Windows.Forms.ListViewItem($r.Name)
+            [void]$it.SubItems.Add([string]$r.CpuPct)
+            [void]$it.SubItems.Add([string][math]::Round($r.RamBytes / 1MB, 0))
+            [void]$it.SubItems.Add($affText)
+            [void]$lvCore.Items.Add($it)
+            $shown++
+        }
+    } finally {
+        $lvCore.EndUpdate()
+    }
+}
+
 function Set-ChartHeight {
     # v0.7.0: the graphs take the top half of the tab, per George.
     $h = [int]($tabGraphs.ClientSize.Height / 2)
@@ -613,12 +687,46 @@ $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
 $tabMain.Controls.Add($txtLog)
 
+$pnlCore = New-Object System.Windows.Forms.Panel
+$pnlCore.Dock = "Fill"
+$pnlCore.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
+$tabGraphs.Controls.Add($pnlCore)
+
+$lvCore = New-Object System.Windows.Forms.ListView
+$lvCore.Dock = "Fill"
+$lvCore.View = "Details"
+$lvCore.FullRowSelect = $true
+$lvCore.MultiSelect = $false
+$lvCore.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33)
+$lvCore.ForeColor = [System.Drawing.Color]::WhiteSmoke
+$lvCore.BorderStyle = "None"
+[void]$lvCore.Columns.Add("Process", 230)
+[void]$lvCore.Columns.Add("CPU % of one core", 140)
+[void]$lvCore.Columns.Add("RAM MB", 90)
+[void]$lvCore.Columns.Add("Can run on", 240)
+$pnlCore.Controls.Add($lvCore)
+
+$lblCoreInfo = New-Object System.Windows.Forms.Label
+$lblCoreInfo.Dock = "Top"
+$lblCoreInfo.Height = 40
+$lblCoreInfo.ForeColor = [System.Drawing.Color]::WhiteSmoke
+$lblCoreInfo.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$lblCoreInfo.Text = "Click any graph above to inspect it."
+$pnlCore.Controls.Add($lblCoreInfo)
+
 $chart = New-Object System.Windows.Forms.DataVisualization.Charting.Chart
 $chart.Dock = "Top"
 $chart.Height = 360
 $chart.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
 $tabGraphs.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
 $tabGraphs.Controls.Add($chart)
+$chart.Add_MouseClick({
+    param($sender, $e)
+    try {
+        $hit = $chart.HitTest($e.X, $e.Y)
+        if ($null -ne $hit -and $null -ne $hit.ChartArea) { Select-Graph $hit.ChartArea.Name }
+    } catch { }
+})
 
 function Show-Log {
     param([string]$Text)
@@ -683,6 +791,7 @@ function Refresh-Pilot {
     }
     [void]$script:History.Add($sample)
     Update-Charts $sample
+    Update-CorePanel
     while ($script:History.Count -gt 720) { $script:History.RemoveAt(0) }
     $lblHistory.Text = ("Recording for export: {0} samples kept (last 60 minutes, only while PC Pilot is open)" -f $script:History.Count)
     Fill-ProcessPaths $show
