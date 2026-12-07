@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.1 (Invisible launcher; temp tile sub-line shortened - see README)
+Version: 0.10.2 (Graph traces: fixed scrolling window instead of clock-time axis - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.1"
+$script:PilotVersion = "0.10.2"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -65,6 +65,7 @@ $script:CoreCounters = @()
 $script:TotalCounter = $null
 $script:CountersReady = $false
 $script:ChartsReady = $false
+$script:GraphX = 0
 $script:CoreSeries = @()
 $script:CpuSeriesTotal = $null
 $script:RamSeries = $null
@@ -291,7 +292,6 @@ function Init-ChartSeries {
     # no axis numbers, live value in each cell's header title.
     if ($script:ChartsReady) { return }
     $ct = [System.Windows.Forms.DataVisualization.Charting.SeriesChartType]::Area
-    $dt = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
     $coreCount = $script:CoreCounters.Count
     $extraAreas = 0
     if ($script:DiskCounter) { $extraAreas++ }
@@ -319,6 +319,8 @@ function Init-ChartSeries {
         $area.Name = $areaNames[$a]
         $area.AxisY.Minimum = 0
         $area.AxisY.Maximum = 100
+        $area.AxisX.Minimum = 0
+        $area.AxisX.Maximum = 120
         $area.AxisY.LabelStyle.Enabled = $false
         $area.AxisX.LabelStyle.Enabled = $false
         $area.AxisX.MajorGrid.Enabled = $false
@@ -355,11 +357,10 @@ function Init-ChartSeries {
     $s.Name = "Total CPU"
     $s.ChartType = $ct
     $s.ChartArea = "TotalCpu"
-    $s.XValueType = $dt
     $s.IsVisibleInLegend = $false
     $s.Color = [System.Drawing.Color]::FromArgb(90, 96, 165, 250)
     $s.BorderColor = [System.Drawing.Color]::FromArgb(255, 140, 180, 255)
-    $s.BorderWidth = 1
+    $s.BorderWidth = 2
     $chart.Series.Add($s)
     $script:CpuSeriesTotal = $s
     $list = @()
@@ -368,11 +369,10 @@ function Init-ChartSeries {
         $cs.Name = ("Core {0}" -f $i)
         $cs.ChartType = $ct
         $cs.ChartArea = ("Core{0}" -f $i)
-        $cs.XValueType = $dt
         $cs.IsVisibleInLegend = $false
         $cs.Color = [System.Drawing.Color]::FromArgb(90, 96, 165, 250)
         $cs.BorderColor = [System.Drawing.Color]::FromArgb(255, 140, 180, 255)
-        $cs.BorderWidth = 1
+        $cs.BorderWidth = 2
         $chart.Series.Add($cs)
         $list += $cs
     }
@@ -381,11 +381,10 @@ function Init-ChartSeries {
     $rs.Name = "RAM %"
     $rs.ChartType = $ct
     $rs.ChartArea = "Ram"
-    $rs.XValueType = $dt
     $rs.IsVisibleInLegend = $false
     $rs.Color = [System.Drawing.Color]::FromArgb(90, 168, 130, 255)
     $rs.BorderColor = [System.Drawing.Color]::FromArgb(255, 190, 160, 255)
-    $rs.BorderWidth = 1
+    $rs.BorderWidth = 2
     $chart.Series.Add($rs)
     $script:RamSeries = $rs
     if ($script:DiskCounter) {
@@ -393,11 +392,10 @@ function Init-ChartSeries {
         $ds.Name = "Disk busy"
         $ds.ChartType = $ct
         $ds.ChartArea = "Disk"
-        $ds.XValueType = $dt
         $ds.IsVisibleInLegend = $false
         $ds.Color = [System.Drawing.Color]::FromArgb(90, 80, 200, 120)
         $ds.BorderColor = [System.Drawing.Color]::FromArgb(255, 120, 230, 160)
-        $ds.BorderWidth = 1
+        $ds.BorderWidth = 2
         $chart.Series.Add($ds)
         $script:DiskSeries = $ds
     }
@@ -406,11 +404,10 @@ function Init-ChartSeries {
         $ns.Name = "Network"
         $ns.ChartType = $ct
         $ns.ChartArea = "Network"
-        $ns.XValueType = $dt
         $ns.IsVisibleInLegend = $false
         $ns.Color = [System.Drawing.Color]::FromArgb(90, 240, 170, 60)
         $ns.BorderColor = [System.Drawing.Color]::FromArgb(255, 255, 200, 100)
-        $ns.BorderWidth = 1
+        $ns.BorderWidth = 2
         $chart.Series.Add($ns)
         $script:NetSeries = $ns
     }
@@ -419,15 +416,15 @@ function Init-ChartSeries {
         $gs.Name = "GPU 3D"
         $gs.ChartType = $ct
         $gs.ChartArea = "Gpu"
-        $gs.XValueType = $dt
         $gs.IsVisibleInLegend = $false
         $gs.Color = [System.Drawing.Color]::FromArgb(90, 240, 100, 140)
         $gs.BorderColor = [System.Drawing.Color]::FromArgb(255, 255, 140, 180)
-        $gs.BorderWidth = 1
+        $gs.BorderWidth = 2
         $chart.Series.Add($gs)
         $script:GpuSeries = $gs
     }
     $script:ChartsReady = $true
+    Write-Log ("Charts ready: {0} areas, {1} series" -f $chart.ChartAreas.Count, $chart.Series.Count)
 }
 
 function Format-Rate {
@@ -670,30 +667,35 @@ function Trim-Series {
 function Update-Charts {
     param($Sample)
     if (-not $script:ChartsReady) { return }
+    $script:GraphX++
+    $gx = $script:GraphX
+    if ($gx -gt 120) {
+        foreach ($a in $chart.ChartAreas) { $a.AxisX.Minimum = $gx - 119; $a.AxisX.Maximum = $gx }
+    }
     $totalVal = $Sample.CpuPct
     if ($null -ne $Sample.CounterTotal) { $totalVal = $Sample.CounterTotal }
-    [void]$script:CpuSeriesTotal.Points.AddXY($Sample.Time, $totalVal)
+    [void]$script:CpuSeriesTotal.Points.AddXY($gx, $totalVal)
     Trim-Series $script:CpuSeriesTotal
     for ($i = 0; $i -lt $script:CoreSeries.Count; $i++) {
         if ($i -lt $Sample.Cores.Count) {
-            [void]$script:CoreSeries[$i].Points.AddXY($Sample.Time, $Sample.Cores[$i])
+            [void]$script:CoreSeries[$i].Points.AddXY($gx, $Sample.Cores[$i])
             Trim-Series $script:CoreSeries[$i]
         }
     }
-    [void]$script:RamSeries.Points.AddXY($Sample.Time, $Sample.RamPct)
+    [void]$script:RamSeries.Points.AddXY($gx, $Sample.RamPct)
     Trim-Series $script:RamSeries
     if ($script:DiskSeries -and $Sample.DiskPct -ge 0) {
-        [void]$script:DiskSeries.Points.AddXY($Sample.Time, $Sample.DiskPct)
+        [void]$script:DiskSeries.Points.AddXY($gx, $Sample.DiskPct)
         Trim-Series $script:DiskSeries
     }
     if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
         if ($Sample.NetKBs -gt $script:NetPeakKBs) { $script:NetPeakKBs = $Sample.NetKBs }
         try { $chart.ChartAreas["Network"].AxisY.Maximum = [math]::Max(10, $script:NetPeakKBs) } catch { }
-        [void]$script:NetSeries.Points.AddXY($Sample.Time, $Sample.NetKBs)
+        [void]$script:NetSeries.Points.AddXY($gx, $Sample.NetKBs)
         Trim-Series $script:NetSeries
     }
     if ($script:GpuSeries -and $Sample.GpuPct -ge 0) {
-        [void]$script:GpuSeries.Points.AddXY($Sample.Time, $Sample.GpuPct)
+        [void]$script:GpuSeries.Points.AddXY($gx, $Sample.GpuPct)
         Trim-Series $script:GpuSeries
     }
     if ($script:ChartTitles.Count -gt 0) {
