@@ -23,6 +23,32 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.9.0
+
+More stats, in the same grid - and the honest temps:
+
+- **DISK BUSY** graph: how hard the drives are working
+  (PhysicalDisk % Disk Time), green.
+- **NETWORK** graph: total traffic across real adapters,
+  amber. Its scale auto-adjusts to the fastest rate seen this
+  session; the header always shows the true current rate
+  (KB/s or MB/s).
+- **GPU 3D** graph: total 3D-engine load across all apps,
+  pink, from the same Windows counters Task Manager uses.
+  Absent silently if a machine does not offer them.
+- Clicking the new graphs fills the inspection panel: drives
+  with size/type/**temperature**, per-adapter rates, GPU total.
+- **Temperatures** (60-second cache, silently absent when a
+  machine reports nothing): drive temperature from the drive
+  itself (Storage Reliability counters) and the ACPI thermal
+  zone where it exists - labeled as a motherboard zone, never
+  as CPU core temp. Both also land in the Export for AI, and
+  the export CSV gained disk_busy_pct, network_kbs and
+  gpu_3d_pct columns.
+- Fan speed and CPU core temperature remain impossible without
+  an installed kernel driver (e.g. LibreHardwareMonitor) -
+  PC Pilot does not fake them.
+
 ## What's new in v0.8.0
 
 **Click any graph to inspect it.** The bottom half of the Graphs
@@ -200,7 +226,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.8.0
+git tag v0.9.0
 git push origin v0.1.0
 ```
 
