@@ -1,0 +1,4 @@
+dist/
+*.zip
+pc-pilot-log.txt
+pc-pilot-report-*.txt
