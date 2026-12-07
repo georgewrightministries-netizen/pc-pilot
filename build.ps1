@@ -40,7 +40,7 @@ Write-Host "ASCII check: OK"
 $stage = Join-Path (Join-Path $root "dist") "PC-Pilot"
 if (Test-Path (Join-Path $root "dist")) { Remove-Item (Join-Path $root "dist") -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
-$releaseFiles = @("PC-Pilot.ps1", "PC-Pilot.bat", "README.md")
+$releaseFiles = @("PC-Pilot.ps1", "PC-Pilot.bat", "Start-PC-Pilot.vbs", "README.md")
 foreach ($f in $releaseFiles) {
     Copy-Item (Join-Path $root $f) (Join-Path $stage $f)
 }
