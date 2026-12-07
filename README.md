@@ -28,6 +28,22 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.7
+
+- **The network "spike in the header" is fixed - and the
+  axis was innocent.** The v0.10.6 diagnostic log proved it:
+  the axis was set and read back correctly every sample
+  (peak 211, axis 264, no errors). The spike is a real
+  first-sample burst (the remote-session reconnect, ~211
+  KB/s) that legitimately plots at 80% of plot height - in
+  GEORGE's short five-row cells, with the title docked
+  inside the cell, that crowds the header. The Mini's taller
+  three-row cells never showed it. Fix: every plot now
+  starts lower with real clearance under its title, and the
+  network axis gets 50% headroom so its peak rides at about
+  two-thirds height. The per-sample diagnostic logging is
+  removed; the point clamp from v0.10.4 stays.
+
 ## What's new in v0.10.6
 
 - **The diagnostic now actually logs.** v0.10.5's log lines
@@ -318,7 +334,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.6
+git tag v0.10.7
 git push origin v0.1.0
 ```
 
