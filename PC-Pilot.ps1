@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.8.0 (Click a graph to inspect it - see README)
+Version: 0.9.0 (Disk, network, GPU graphs + drive/zone temps - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.8.0"
+$script:PilotVersion = "0.9.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -71,6 +71,21 @@ $script:RamSeries = $null
 $script:ChartTitles = @()
 $script:ChartLabels = @()
 $script:SelectedGraph = ""
+$script:DiskCounter = $null
+$script:NetCounters = @()
+$script:GpuCounters = @()
+$script:GpuAvailable = $false
+$script:DiskSeries = $null
+$script:NetSeries = $null
+$script:GpuSeries = $null
+$script:NetPeakKBs = 10
+$script:LastNetPerAdapter = @{}
+$script:AreaOrder = @()
+$script:TempCacheText = ""
+$script:TempCacheTime = $null
+$script:DiskCache = @()
+$script:DiskCacheTime = $null
+$script:ExtraSampleCount = 0
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -276,7 +291,11 @@ function Init-ChartSeries {
     $ct = [System.Windows.Forms.DataVisualization.Charting.SeriesChartType]::Area
     $dt = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
     $coreCount = $script:CoreCounters.Count
-    $areaCount = $coreCount + 2
+    $extraAreas = 0
+    if ($script:DiskCounter) { $extraAreas++ }
+    if ($script:NetCounters.Count -gt 0) { $extraAreas++ }
+    if ($script:GpuAvailable) { $extraAreas++ }
+    $areaCount = $coreCount + 2 + $extraAreas
     if ($areaCount -ge 10) { $cols = 4 } elseif ($areaCount -ge 5) { $cols = 3 } else { $cols = 2 }
     $rows = [math]::Ceiling($areaCount / $cols)
     # v0.6.1: no rainbow palette - all CPU graphs share one blue (set per series below); RAM gets one purple.
@@ -287,7 +306,11 @@ function Init-ChartSeries {
     $labels = @("TOTAL CPU")
     for ($i = 0; $i -lt $coreCount; $i++) { $labels += ("CORE {0}" -f $i) }
     $labels += "RAM USED"
+    if ($script:DiskCounter) { $areaNames += "Disk"; $labels += "DISK BUSY" }
+    if ($script:NetCounters.Count -gt 0) { $areaNames += "Network"; $labels += "NETWORK" }
+    if ($script:GpuAvailable) { $areaNames += "Gpu"; $labels += "GPU 3D" }
     $script:ChartLabels = $labels
+    $script:AreaOrder = $areaNames
     $titleList = @()
     for ($a = 0; $a -lt $areaCount; $a++) {
         $area = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
@@ -363,7 +386,159 @@ function Init-ChartSeries {
     $rs.BorderWidth = 1
     $chart.Series.Add($rs)
     $script:RamSeries = $rs
+    if ($script:DiskCounter) {
+        $ds = New-Object System.Windows.Forms.DataVisualization.Charting.Series
+        $ds.Name = "Disk busy"
+        $ds.ChartType = $ct
+        $ds.ChartArea = "Disk"
+        $ds.XValueType = $dt
+        $ds.IsVisibleInLegend = $false
+        $ds.Color = [System.Drawing.Color]::FromArgb(90, 80, 200, 120)
+        $ds.BorderColor = [System.Drawing.Color]::FromArgb(255, 120, 230, 160)
+        $ds.BorderWidth = 1
+        $chart.Series.Add($ds)
+        $script:DiskSeries = $ds
+    }
+    if ($script:NetCounters.Count -gt 0) {
+        $ns = New-Object System.Windows.Forms.DataVisualization.Charting.Series
+        $ns.Name = "Network"
+        $ns.ChartType = $ct
+        $ns.ChartArea = "Network"
+        $ns.XValueType = $dt
+        $ns.IsVisibleInLegend = $false
+        $ns.Color = [System.Drawing.Color]::FromArgb(90, 240, 170, 60)
+        $ns.BorderColor = [System.Drawing.Color]::FromArgb(255, 255, 200, 100)
+        $ns.BorderWidth = 1
+        $chart.Series.Add($ns)
+        $script:NetSeries = $ns
+    }
+    if ($script:GpuAvailable) {
+        $gs = New-Object System.Windows.Forms.DataVisualization.Charting.Series
+        $gs.Name = "GPU 3D"
+        $gs.ChartType = $ct
+        $gs.ChartArea = "Gpu"
+        $gs.XValueType = $dt
+        $gs.IsVisibleInLegend = $false
+        $gs.Color = [System.Drawing.Color]::FromArgb(90, 240, 100, 140)
+        $gs.BorderColor = [System.Drawing.Color]::FromArgb(255, 255, 140, 180)
+        $gs.BorderWidth = 1
+        $chart.Series.Add($gs)
+        $script:GpuSeries = $gs
+    }
     $script:ChartsReady = $true
+}
+
+function Format-Rate {
+    param([double]$KBs)
+    if ($KBs -lt 0) { return "n/a" }
+    if ($KBs -lt 1024) { return ("{0} KB/s" -f [math]::Round($KBs, 0)) }
+    return ("{0} MB/s" -f [math]::Round($KBs / 1024, 1))
+}
+
+function Init-GpuCounters {
+    try {
+        $cat = New-Object System.Diagnostics.PerformanceCounterCategory("GPU Engine")
+        $names = $cat.GetInstanceNames() | Where-Object { $_ -match 'engtype_3D' }
+        $existing = @{}
+        foreach ($gc in $script:GpuCounters) { $existing[$gc.Name] = $true }
+        foreach ($n in $names) {
+            if ($existing.ContainsKey($n)) { continue }
+            try {
+                $pc = New-Object System.Diagnostics.PerformanceCounter("GPU Engine", "Utilization Percentage", $n, $true)
+                [void]$pc.NextValue()
+                $script:GpuCounters += [PSCustomObject]@{ Name = $n; Counter = $pc }
+            } catch { }
+        }
+        $script:GpuAvailable = ($script:GpuCounters.Count -gt 0)
+    } catch { $script:GpuAvailable = $false }
+}
+
+function Init-ExtraCounters {
+    try {
+        $script:DiskCounter = New-Object System.Diagnostics.PerformanceCounter("PhysicalDisk", "% Disk Time", "_Total", $true)
+        [void]$script:DiskCounter.NextValue()
+    } catch { $script:DiskCounter = $null }
+    try {
+        $cat = New-Object System.Diagnostics.PerformanceCounterCategory("Network Interface")
+        foreach ($n in $cat.GetInstanceNames()) {
+            if ($n -match 'Loopback|isatap|Teredo') { continue }
+            try {
+                $pc = New-Object System.Diagnostics.PerformanceCounter("Network Interface", "Bytes Total/sec", $n, $true)
+                [void]$pc.NextValue()
+                $script:NetCounters += [PSCustomObject]@{ Name = $n; Counter = $pc }
+            } catch { }
+        }
+    } catch { }
+    Init-GpuCounters
+}
+
+function Get-ExtraSample {
+    $disk = -1; $netKBs = -1; $gpu = -1
+    if ($script:DiskCounter) {
+        try { $disk = [math]::Round($script:DiskCounter.NextValue(), 1); if ($disk -gt 100) { $disk = 100 } } catch { }
+    }
+    if ($script:NetCounters.Count -gt 0) {
+        $sum = 0.0; $per = @{}
+        foreach ($nc in $script:NetCounters) {
+            try { $v = $nc.Counter.NextValue(); $sum += $v; $per[$nc.Name] = [math]::Round($v / 1024, 1) } catch { }
+        }
+        $netKBs = [math]::Round($sum / 1024, 1)
+        $script:LastNetPerAdapter = $per
+    }
+    if ($script:GpuAvailable) {
+        $script:ExtraSampleCount++
+        if (($script:ExtraSampleCount % 12) -eq 0) { Init-GpuCounters }
+        $gsum = 0.0; $alive = @()
+        foreach ($gc in $script:GpuCounters) {
+            try { $gsum += $gc.Counter.NextValue(); $alive += $gc } catch { }
+        }
+        $script:GpuCounters = $alive
+        if ($alive.Count -gt 0) { $gpu = [math]::Round($gsum, 1); if ($gpu -gt 100) { $gpu = 100 } }
+    }
+    return [PSCustomObject]@{ DiskPct = $disk; NetKBs = $netKBs; GpuPct = $gpu }
+}
+
+function Get-DiskInfoCached {
+    if ($script:DiskCacheTime -and ((Get-Date) - $script:DiskCacheTime).TotalSeconds -lt 60) { return $script:DiskCache }
+    $out = @()
+    try {
+        foreach ($d in (Get-PhysicalDisk -ErrorAction Stop)) {
+            $tempC = -1
+            try {
+                $rel = $d | Get-StorageReliabilityCounter -ErrorAction Stop
+                if ($rel -and $rel.Temperature) { $tempC = [int]$rel.Temperature }
+            } catch { }
+            $out += [PSCustomObject]@{ Name = $d.FriendlyName; TempC = $tempC; SizeGB = [math]::Round($d.Size / 1GB, 0); MediaType = [string]$d.MediaType }
+        }
+    } catch { }
+    $script:DiskCache = $out
+    $script:DiskCacheTime = Get-Date
+    return $out
+}
+
+function Get-AcpiTempC {
+    try {
+        $z = Get-CimInstance -Namespace "root/wmi" -ClassName "MSAcpi_ThermalZoneTemperature" -ErrorAction Stop | Select-Object -First 1
+        if ($z) {
+            $c = [math]::Round($z.CurrentTemperature / 10 - 273.15, 0)
+            if ($c -ge 10 -and $c -le 100) { return [int]$c }
+        }
+    } catch { }
+    return -1
+}
+
+function Get-TempSuffix {
+    if ($script:TempCacheTime -and ((Get-Date) - $script:TempCacheTime).TotalSeconds -lt 60) { return $script:TempCacheText }
+    $parts = @()
+    $temps = @(Get-DiskInfoCached | Where-Object { $_.TempC -ge 0 } | ForEach-Object { $_.TempC })
+    if ($temps.Count -gt 0) { $parts += ("Drive temp {0}C" -f ($temps -join "/")) }
+    $acpi = Get-AcpiTempC
+    if ($acpi -ge 0) { $parts += ("Thermal zone {0}C" -f $acpi) }
+    $txt = ""
+    if ($parts.Count -gt 0) { $txt = "   |   " + ($parts -join "   |   ") }
+    $script:TempCacheText = $txt
+    $script:TempCacheTime = Get-Date
+    return $txt
 }
 
 function Select-Graph {
@@ -403,6 +578,46 @@ function Update-CorePanel {
             }
             return
         }
+        if ($sel -eq "Disk") {
+            $lblCoreInfo.Text = "DISK BUSY - your physical drives. Temperature is reported by the drive itself, when it offers it."
+            $lvCore.Columns[0].Text = "Disk"; $lvCore.Columns[1].Text = "Temp"; $lvCore.Columns[2].Text = "Size GB"; $lvCore.Columns[3].Text = "Type"
+            foreach ($d in (Get-DiskInfoCached)) {
+                $it = New-Object System.Windows.Forms.ListViewItem($d.Name)
+                if ($d.TempC -ge 0) { [void]$it.SubItems.Add(("{0} C" -f $d.TempC)) } else { [void]$it.SubItems.Add("n/a") }
+                [void]$it.SubItems.Add([string]$d.SizeGB)
+                [void]$it.SubItems.Add($d.MediaType)
+                [void]$lvCore.Items.Add($it)
+            }
+            return
+        }
+        if ($sel -eq "Network") {
+            $lblCoreInfo.Text = "NETWORK - traffic per adapter right now (real adapters only; loopback excluded)."
+            $lvCore.Columns[0].Text = "Adapter"; $lvCore.Columns[1].Text = "Rate"; $lvCore.Columns[2].Text = ""; $lvCore.Columns[3].Text = ""
+            foreach ($kv in @($script:LastNetPerAdapter.GetEnumerator() | Sort-Object Value -Descending)) {
+                $it = New-Object System.Windows.Forms.ListViewItem([string]$kv.Key)
+                [void]$it.SubItems.Add((Format-Rate $kv.Value))
+                [void]$it.SubItems.Add("")
+                [void]$it.SubItems.Add("")
+                [void]$lvCore.Items.Add($it)
+            }
+            return
+        }
+        if ($sel -eq "Gpu") {
+            $lblCoreInfo.Text = "GPU 3D - total 3D-engine load across all apps. Per-app GPU detail lives in Task Manager; PC Pilot shows the honest total."
+            $lvCore.Columns[0].Text = "Scope"; $lvCore.Columns[1].Text = "GPU 3D"; $lvCore.Columns[2].Text = ""; $lvCore.Columns[3].Text = ""
+            if ($script:History.Count -gt 0) {
+                $lastSample = $script:History[$script:History.Count - 1]
+                if ($lastSample.GpuPct -ge 0) {
+                    $it = New-Object System.Windows.Forms.ListViewItem("All apps (3D engine total)")
+                    [void]$it.SubItems.Add(("{0}%" -f $lastSample.GpuPct))
+                    [void]$it.SubItems.Add("")
+                    [void]$it.SubItems.Add("")
+                    [void]$lvCore.Items.Add($it)
+                }
+            }
+            return
+        }
+        $lvCore.Columns[0].Text = "Process"; $lvCore.Columns[1].Text = "CPU % of one core"; $lvCore.Columns[2].Text = "RAM MB"; $lvCore.Columns[3].Text = "Can run on"
         $coreIdx = -1
         if ($sel -match '^Core(\d+)$') { $coreIdx = [int]$Matches[1] }
         if ($coreIdx -ge 0) {
@@ -465,6 +680,20 @@ function Update-Charts {
     }
     [void]$script:RamSeries.Points.AddXY($Sample.Time, $Sample.RamPct)
     Trim-Series $script:RamSeries
+    if ($script:DiskSeries -and $Sample.DiskPct -ge 0) {
+        [void]$script:DiskSeries.Points.AddXY($Sample.Time, $Sample.DiskPct)
+        Trim-Series $script:DiskSeries
+    }
+    if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
+        if ($Sample.NetKBs -gt $script:NetPeakKBs) { $script:NetPeakKBs = $Sample.NetKBs }
+        try { $chart.ChartAreas["Network"].AxisY.Maximum = [math]::Max(10, $script:NetPeakKBs) } catch { }
+        [void]$script:NetSeries.Points.AddXY($Sample.Time, $Sample.NetKBs)
+        Trim-Series $script:NetSeries
+    }
+    if ($script:GpuSeries -and $Sample.GpuPct -ge 0) {
+        [void]$script:GpuSeries.Points.AddXY($Sample.Time, $Sample.GpuPct)
+        Trim-Series $script:GpuSeries
+    }
     if ($script:ChartTitles.Count -gt 0) {
         $script:ChartTitles[0].Text = ("{0} - {1}%" -f $script:ChartLabels[0], $totalVal)
         for ($i = 0; $i -lt $script:CoreSeries.Count; $i++) {
@@ -472,8 +701,20 @@ function Update-Charts {
                 $script:ChartTitles[$i + 1].Text = ("{0} - {1}%" -f $script:ChartLabels[$i + 1], $Sample.Cores[$i])
             }
         }
-        $ramIdx = $script:ChartTitles.Count - 1
-        $script:ChartTitles[$ramIdx].Text = ("{0} - {1}%" -f $script:ChartLabels[$ramIdx], $Sample.RamPct)
+        $ramIdx = [array]::IndexOf($script:AreaOrder, "Ram")
+        if ($ramIdx -ge 0) { $script:ChartTitles[$ramIdx].Text = ("RAM USED - {0}%" -f $Sample.RamPct) }
+        if ($script:DiskSeries -and $Sample.DiskPct -ge 0) {
+            $di = [array]::IndexOf($script:AreaOrder, "Disk")
+            if ($di -ge 0) { $script:ChartTitles[$di].Text = ("DISK BUSY - {0}%" -f $Sample.DiskPct) }
+        }
+        if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
+            $ni = [array]::IndexOf($script:AreaOrder, "Network")
+            if ($ni -ge 0) { $script:ChartTitles[$ni].Text = ("NETWORK - {0}" -f (Format-Rate $Sample.NetKBs)) }
+        }
+        if ($script:GpuSeries -and $Sample.GpuPct -ge 0) {
+            $gi = [array]::IndexOf($script:AreaOrder, "Gpu")
+            if ($gi -ge 0) { $script:ChartTitles[$gi].Text = ("GPU 3D - {0}%" -f $Sample.GpuPct) }
+        }
     }
 }
 
@@ -552,7 +793,7 @@ if ($Snapshot) {
     $startupCount = Get-StartupCount
     $lines = New-Object System.Collections.ArrayList
     [void]$lines.Add(("PC PILOT REPORT - {0} - {1} - v{2}" -f $env:COMPUTERNAME, (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $script:PilotVersion))
-    [void]$lines.Add(("CPU {0}%  |  RAM {1}% ({2} of {3})  |  C: free {4}% ({5})  |  Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours))
+    [void]$lines.Add(("CPU {0}%  |  RAM {1}% ({2} of {3})  |  C: free {4}% ({5})  |  Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours) + (Get-TempSuffix))
     [void]$lines.Add("")
     [void]$lines.Add("TOP BY CPU (100% = 1 core):")
     foreach ($r in ($rows | Sort-Object CpuPct -Descending | Select-Object -First 10)) {
@@ -783,10 +1024,12 @@ function Refresh-Pilot {
     $topCpuStr = (($topCpu | Select-Object -First 5 | ForEach-Object { ("{0}({1}) {2}%" -f $_.Name, $_.Id, $_.CpuPct) }) -join " | ")
     $topRamStr = (($topRam | Select-Object -First 5 | ForEach-Object { ("{0}({1}) {2} MB" -f $_.Name, $_.Id, [math]::Round($_.RamBytes / 1MB, 0)) }) -join " | ")
     $counterSample = Get-CpuCounterSample
+    $extraSample = Get-ExtraSample
     $sample = [PSCustomObject]@{
         Time = Get-Date; CpuPct = $stats.CpuPct; RamPct = $stats.RamPct
         DiskFreePct = $stats.DiskFreePct; TopCpu = $topCpuStr; TopRam = $topRamStr
         CounterTotal = $counterSample.Total; Cores = $counterSample.Cores
+        DiskPct = $extraSample.DiskPct; NetKBs = $extraSample.NetKBs; GpuPct = $extraSample.GpuPct
         CoreStr = (($counterSample.Cores | ForEach-Object { [string]$_ }) -join " | ")
     }
     [void]$script:History.Add($sample)
@@ -847,6 +1090,17 @@ function Export-ForAI {
         [void]$lines.Add(("Period: {0} to {1} ({2} samples, one every ~5 seconds, last 60 minutes kept)" -f $first.Time.ToString("yyyy-MM-dd HH:mm:ss"), $last.Time.ToString("yyyy-MM-dd HH:mm:ss"), $script:History.Count))
         [void]$lines.Add(("CPU: average {0}%, peak {1}%" -f $avgCpu, $peakCpu))
         [void]$lines.Add(("RAM: average {0}%, peak {1}%" -f $avgRam, $peakRam))
+        $diskHist = @($script:History | Where-Object { $_.DiskPct -ge 0 })
+        if ($diskHist.Count -gt 0) { [void]$lines.Add(("Disk busy: average {0}%" -f [math]::Round(($diskHist | Measure-Object -Property DiskPct -Average).Average, 1))) }
+        $gpuHist = @($script:History | Where-Object { $_.GpuPct -ge 0 })
+        if ($gpuHist.Count -gt 0) { [void]$lines.Add(("GPU 3D: average {0}%" -f [math]::Round(($gpuHist | Measure-Object -Property GpuPct -Average).Average, 1))) }
+        $netHist = @($script:History | Where-Object { $_.NetKBs -ge 0 })
+        if ($netHist.Count -gt 0) { [void]$lines.Add(("Network: peak {0}" -f (Format-Rate ($netHist | Measure-Object -Property NetKBs -Maximum).Maximum))) }
+        foreach ($d in (Get-DiskInfoCached)) {
+            if ($d.TempC -ge 0) { [void]$lines.Add(("Drive temperature ({0}): {1} C" -f $d.Name, $d.TempC)) }
+        }
+        $acpiT = Get-AcpiTempC
+        if ($acpiT -ge 0) { [void]$lines.Add(("ACPI thermal zone: {0} C (motherboard zone, not CPU core)" -f $acpiT)) }
         [void]$lines.Add(("At export: CPU {0}%, RAM {1}% ({2} of {3}), C: free {4}% ({5})" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes)))
         [void]$lines.Add("")
         [void]$lines.Add("## Top processes at export (by CPU, 100% = one full core)")
@@ -868,9 +1122,9 @@ function Export-ForAI {
         [void]$lines.Add("## Time series (CSV)")
         [void]$lines.Add("")
         [void]$lines.Add('```csv')
-        [void]$lines.Add("timestamp,cpu_pct,ram_pct,disk_free_pct,per_core_cpu_pct,top_cpu_processes,top_ram_processes")
+        [void]$lines.Add("timestamp,cpu_pct,ram_pct,disk_free_pct,per_core_cpu_pct,top_cpu_processes,top_ram_processes,disk_busy_pct,network_kbs,gpu_3d_pct")
         foreach ($h in $script:History) {
-            [void]$lines.Add(("{0},{1},{2},{3},{4},{5},{6}" -f $h.Time.ToString("yyyy-MM-dd HH:mm:ss"), $h.CpuPct, $h.RamPct, $h.DiskFreePct, $h.CoreStr, $h.TopCpu, $h.TopRam))
+            [void]$lines.Add(("{0},{1},{2},{3},{4},{5},{6},{7},{8},{9}" -f $h.Time.ToString("yyyy-MM-dd HH:mm:ss"), $h.CpuPct, $h.RamPct, $h.DiskFreePct, $h.CoreStr, $h.TopCpu, $h.TopRam, $h.DiskPct, $h.NetKBs, $h.GpuPct))
         }
         [void]$lines.Add('```')
         [void]$lines.Add("")
@@ -996,6 +1250,7 @@ $form.Add_Resize({ Set-ChartHeight })
 $form.Add_Shown({
     $null = Get-ProcessRows
     Init-CpuCounters
+    Init-ExtraCounters
     Init-ChartSeries
     Set-ChartHeight
     Refresh-Pilot
