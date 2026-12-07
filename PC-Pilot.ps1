@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.5.1 (Graphs layout fix: manual plot areas, header titles - see README)
+Version: 0.6.0 (Graphs tab rebuilt as a Task Manager style grid - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.5.1"
+$script:PilotVersion = "0.6.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -268,17 +268,18 @@ function Get-CpuCounterSample {
 }
 
 function Init-ChartSeries {
+    # Task Manager style small multiples (v0.6.0, George's reference):
+    # every graph in a grid cell, all visible at once, filled areas,
+    # no axis numbers, live value in each cell's header title.
     if ($script:ChartsReady) { return }
-    $ct = [System.Windows.Forms.DataVisualization.Charting.SeriesChartType]::FastLine
+    $ct = [System.Windows.Forms.DataVisualization.Charting.SeriesChartType]::Area
     $dt = [System.Windows.Forms.DataVisualization.Charting.ChartValueType]::DateTime
     $coreCount = $script:CoreCounters.Count
     $areaCount = $coreCount + 2
+    if ($areaCount -ge 10) { $cols = 4 } elseif ($areaCount -ge 5) { $cols = 3 } else { $cols = 2 }
+    $rows = [math]::Ceiling($areaCount / $cols)
     $chart.Palette = [System.Windows.Forms.DataVisualization.Charting.ChartColorPalette]::BrightPastel
-    $chart.Height = $areaCount * 110
-    $chart.Width = $graphPanel.ClientSize.Width - 24
-    $smallFont = New-Object System.Drawing.Font("Segoe UI", 7)
 
-    # Build the stacked areas: TOTAL CPU, one per core, then RAM.
     $areaNames = @("TotalCpu")
     for ($i = 0; $i -lt $coreCount; $i++) { $areaNames += ("Core{0}" -f $i) }
     $areaNames += "Ram"
@@ -292,19 +293,21 @@ function Init-ChartSeries {
         $area.Name = $areaNames[$a]
         $area.AxisY.Minimum = 0
         $area.AxisY.Maximum = 100
-        $area.AxisY.LabelStyle.Font = $smallFont
-        $area.AxisX.LabelStyle.Format = "HH:mm:ss"
-        if ($a -lt ($areaCount - 1)) { $area.AxisX.LabelStyle.Enabled = $false }
+        $area.AxisY.LabelStyle.Enabled = $false
+        $area.AxisX.LabelStyle.Enabled = $false
+        $area.AxisX.MajorGrid.Enabled = $false
+        $col = $a % $cols
+        $row = [math]::Floor($a / $cols)
         $area.Position.Auto = $false
-        $area.Position.X = 0
-        $area.Position.Width = 100
-        $area.Position.Y = $a * (100 / $areaCount)
-        $area.Position.Height = (100 / $areaCount) - 0.3
+        $area.Position.X = $col * (100 / $cols)
+        $area.Position.Width = (100 / $cols) - 0.6
+        $area.Position.Y = $row * (100 / $rows)
+        $area.Position.Height = (100 / $rows) - 0.6
         $area.InnerPlotPosition.Auto = $false
-        $area.InnerPlotPosition.X = 7
-        $area.InnerPlotPosition.Y = 20
-        $area.InnerPlotPosition.Width = 91
-        $area.InnerPlotPosition.Height = 72
+        $area.InnerPlotPosition.X = 3
+        $area.InnerPlotPosition.Y = 18
+        $area.InnerPlotPosition.Width = 94
+        $area.InnerPlotPosition.Height = 76
         $chart.ChartAreas.Add($area)
         $title = New-Object System.Windows.Forms.DataVisualization.Charting.Title
         $title.Text = $labels[$a]
@@ -321,7 +324,6 @@ function Init-ChartSeries {
     $s.Name = "Total CPU"
     $s.ChartType = $ct
     $s.ChartArea = "TotalCpu"
-    $s.BorderWidth = 2
     $s.XValueType = $dt
     $s.IsVisibleInLegend = $false
     $chart.Series.Add($s)
@@ -332,7 +334,6 @@ function Init-ChartSeries {
         $cs.Name = ("Core {0}" -f $i)
         $cs.ChartType = $ct
         $cs.ChartArea = ("Core{0}" -f $i)
-        $cs.BorderWidth = 2
         $cs.XValueType = $dt
         $cs.IsVisibleInLegend = $false
         $chart.Series.Add($cs)
@@ -343,7 +344,6 @@ function Init-ChartSeries {
     $rs.Name = "RAM %"
     $rs.ChartType = $ct
     $rs.ChartArea = "Ram"
-    $rs.BorderWidth = 2
     $rs.XValueType = $dt
     $rs.IsVisibleInLegend = $false
     $chart.Series.Add($rs)
@@ -353,7 +353,7 @@ function Init-ChartSeries {
 
 function Trim-Series {
     param($Series)
-    while ($Series.Points.Count -gt 720) { $Series.Points.RemoveAt(0) }
+    while ($Series.Points.Count -gt 120) { $Series.Points.RemoveAt(0) }
 }
 
 function Update-Charts {
@@ -593,20 +593,9 @@ $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
 $tabMain.Controls.Add($txtLog)
 
-$graphPanel = New-Object System.Windows.Forms.Panel
-$graphPanel.Dock = "Fill"
-$graphPanel.AutoScroll = $true
-$tabGraphs.Controls.Add($graphPanel)
-
 $chart = New-Object System.Windows.Forms.DataVisualization.Charting.Chart
-$chart.Dock = "Top"
-$chart.Height = 220
-$graphPanel.Controls.Add($chart)
-$graphPanel.Add_Resize({
-    if ($chart.Width -ne ($graphPanel.ClientSize.Width - 24)) {
-        $chart.Width = $graphPanel.ClientSize.Width - 24
-    }
-})
+$chart.Dock = "Fill"
+$tabGraphs.Controls.Add($chart)
 
 function Show-Log {
     param([string]$Text)
