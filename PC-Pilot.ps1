@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.6.1 (Graphs polish: titles inside, one CPU color, faint grid - see README)
+Version: 0.7.0 (Graphs: half height, dark background - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.6.1"
+$script:PilotVersion = "0.7.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -296,9 +296,10 @@ function Init-ChartSeries {
         $area.AxisY.LabelStyle.Enabled = $false
         $area.AxisX.LabelStyle.Enabled = $false
         $area.AxisX.MajorGrid.Enabled = $false
-        $area.AxisY.MajorGrid.LineColor = [System.Drawing.Color]::Gainsboro
-        $area.AxisY.LineColor = [System.Drawing.Color]::Gray
-        $area.AxisX.LineColor = [System.Drawing.Color]::Gray
+        $area.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33)
+        $area.AxisY.MajorGrid.LineColor = [System.Drawing.Color]::FromArgb(255, 45, 49, 56)
+        $area.AxisY.LineColor = [System.Drawing.Color]::FromArgb(255, 90, 96, 105)
+        $area.AxisX.LineColor = [System.Drawing.Color]::FromArgb(255, 90, 96, 105)
         $col = $a % $cols
         $row = [math]::Floor($a / $cols)
         $area.Position.Auto = $false
@@ -316,6 +317,7 @@ function Init-ChartSeries {
         $title.Text = $labels[$a]
         $title.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
         $title.Alignment = [System.Drawing.ContentAlignment]::TopLeft
+        $title.ForeColor = [System.Drawing.Color]::WhiteSmoke
         $title.DockedToChartArea = $areaNames[$a]
         $title.IsDockedInsideChartArea = $true
         $chart.Titles.Add($title)
@@ -329,8 +331,8 @@ function Init-ChartSeries {
     $s.ChartArea = "TotalCpu"
     $s.XValueType = $dt
     $s.IsVisibleInLegend = $false
-    $s.Color = [System.Drawing.Color]::FromArgb(110, 65, 140, 240)
-    $s.BorderColor = [System.Drawing.Color]::FromArgb(255, 65, 140, 240)
+    $s.Color = [System.Drawing.Color]::FromArgb(90, 96, 165, 250)
+    $s.BorderColor = [System.Drawing.Color]::FromArgb(255, 140, 180, 255)
     $s.BorderWidth = 1
     $chart.Series.Add($s)
     $script:CpuSeriesTotal = $s
@@ -342,8 +344,8 @@ function Init-ChartSeries {
         $cs.ChartArea = ("Core{0}" -f $i)
         $cs.XValueType = $dt
         $cs.IsVisibleInLegend = $false
-        $cs.Color = [System.Drawing.Color]::FromArgb(110, 65, 140, 240)
-        $cs.BorderColor = [System.Drawing.Color]::FromArgb(255, 65, 140, 240)
+        $cs.Color = [System.Drawing.Color]::FromArgb(90, 96, 165, 250)
+        $cs.BorderColor = [System.Drawing.Color]::FromArgb(255, 140, 180, 255)
         $cs.BorderWidth = 1
         $chart.Series.Add($cs)
         $list += $cs
@@ -355,12 +357,18 @@ function Init-ChartSeries {
     $rs.ChartArea = "Ram"
     $rs.XValueType = $dt
     $rs.IsVisibleInLegend = $false
-    $rs.Color = [System.Drawing.Color]::FromArgb(110, 140, 90, 200)
-    $rs.BorderColor = [System.Drawing.Color]::FromArgb(255, 140, 90, 200)
+    $rs.Color = [System.Drawing.Color]::FromArgb(90, 168, 130, 255)
+    $rs.BorderColor = [System.Drawing.Color]::FromArgb(255, 190, 160, 255)
     $rs.BorderWidth = 1
     $chart.Series.Add($rs)
     $script:RamSeries = $rs
     $script:ChartsReady = $true
+}
+
+function Set-ChartHeight {
+    # v0.7.0: the graphs take the top half of the tab, per George.
+    $h = [int]($tabGraphs.ClientSize.Height / 2)
+    if ($h -gt 100 -and $chart.Height -ne $h) { $chart.Height = $h }
 }
 
 function Trim-Series {
@@ -606,7 +614,10 @@ $txtLog.ScrollBars = "Vertical"
 $tabMain.Controls.Add($txtLog)
 
 $chart = New-Object System.Windows.Forms.DataVisualization.Charting.Chart
-$chart.Dock = "Fill"
+$chart.Dock = "Top"
+$chart.Height = 360
+$chart.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
+$tabGraphs.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
 $tabGraphs.Controls.Add($chart)
 
 function Show-Log {
@@ -871,10 +882,13 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000
 $timer.Add_Tick({ Refresh-Pilot })
 
+$form.Add_Resize({ Set-ChartHeight })
+
 $form.Add_Shown({
     $null = Get-ProcessRows
     Init-CpuCounters
     Init-ChartSeries
+    Set-ChartHeight
     Refresh-Pilot
     $timer.Start()
     Show-Log ("PC Pilot v{0} started on {1}. Protected processes cannot be ended from here. Nothing happens without your click and confirmation." -f $script:PilotVersion, $env:COMPUTERNAME)
