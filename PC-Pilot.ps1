@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.4 (Network points clamped to the axis ceiling - see README)
+Version: 0.10.5 (Diagnostic: network axis operations logged - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.4"
+$script:PilotVersion = "0.10.5"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -691,12 +691,17 @@ function Update-Charts {
     if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
         if ($Sample.NetKBs -gt $script:NetPeakKBs) { $script:NetPeakKBs = $Sample.NetKBs }
         $netMax = [math]::Max(10, $script:NetPeakKBs * 1.25)
-        try { $chart.ChartAreas["Network"].AxisY.Maximum = $netMax } catch { }
+        $setErr = ""
+        try { $chart.ChartAreas["Network"].AxisY.Maximum = $netMax } catch { $setErr = $_.Exception.Message }
         $netY = $Sample.NetKBs
+        $effMax = -1; $readErr = ""
         try {
             $effMax = $chart.ChartAreas["Network"].AxisY.Maximum
             if ($netY -gt $effMax) { $netY = $effMax }
-        } catch { }
+        } catch { $readErr = $_.Exception.Message }
+        if ($gx -le 12 -or $setErr -ne "" -or $readErr -ne "") {
+            Write-Log ("NET gx={0} val={1} peak={2} netMax={3} effMax={4} setErr=[{5}] readErr=[{6}]" -f $gx, $Sample.NetKBs, $script:NetPeakKBs, $netMax, $effMax, $setErr, $readErr)
+        }
         [void]$script:NetSeries.Points.AddXY($gx, $netY)
         Trim-Series $script:NetSeries
     }
