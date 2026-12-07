@@ -28,6 +28,18 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.2
+
+- **Graph traces fixed for the main PC.** On GEORGE the graph
+  headers updated with live values but the traces never drew
+  (the Mini drew fine). The samples were reaching the charts -
+  the clock-time (DateTime) X axis was the machine-dependent
+  piece. The graphs now use a fixed scrolling window counted
+  in samples (last 120 = 10 minutes), the same on every PC,
+  and the trace edges are brighter (2px) so low values read
+  clearly at idle, Task Manager style. Chart setup is also
+  written to the log ("Charts ready: N areas, M series").
+
 ## What's new in v0.10.1
 
 - **No more black box.** The old .bat ran PowerShell inside a
@@ -262,7 +274,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.1
+git tag v0.10.2
 git push origin v0.1.0
 ```
 
