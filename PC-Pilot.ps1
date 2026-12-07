@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.6 (Diagnostic fixed: log lines use the apps real logger - see README)
+Version: 0.10.7 (Real fix: plot clearance + network headroom - the axis was innocent - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.6"
+$script:PilotVersion = "0.10.7"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -337,9 +337,9 @@ function Init-ChartSeries {
         $area.Position.Height = (100 / $rows) - 0.6
         $area.InnerPlotPosition.Auto = $false
         $area.InnerPlotPosition.X = 3
-        $area.InnerPlotPosition.Y = 24
+        $area.InnerPlotPosition.Y = 30
         $area.InnerPlotPosition.Width = 94
-        $area.InnerPlotPosition.Height = 70
+        $area.InnerPlotPosition.Height = 64
         $chart.ChartAreas.Add($area)
         $title = New-Object System.Windows.Forms.DataVisualization.Charting.Title
         $title.Text = $labels[$a]
@@ -690,18 +690,13 @@ function Update-Charts {
     }
     if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
         if ($Sample.NetKBs -gt $script:NetPeakKBs) { $script:NetPeakKBs = $Sample.NetKBs }
-        $netMax = [math]::Max(10, $script:NetPeakKBs * 1.25)
-        $setErr = ""
-        try { $chart.ChartAreas["Network"].AxisY.Maximum = $netMax } catch { $setErr = $_.Exception.Message }
+        $netMax = [math]::Max(10, $script:NetPeakKBs * 1.5)
+        try { $chart.ChartAreas["Network"].AxisY.Maximum = $netMax } catch { }
         $netY = $Sample.NetKBs
-        $effMax = -1; $readErr = ""
         try {
             $effMax = $chart.ChartAreas["Network"].AxisY.Maximum
             if ($netY -gt $effMax) { $netY = $effMax }
-        } catch { $readErr = $_.Exception.Message }
-        if ($gx -le 12 -or $setErr -ne "" -or $readErr -ne "") {
-            Show-Log ("NET gx={0} val={1} peak={2} netMax={3} effMax={4} setErr=[{5}] readErr=[{6}]" -f $gx, $Sample.NetKBs, $script:NetPeakKBs, $netMax, $effMax, $setErr, $readErr)
-        }
+        } catch { }
         [void]$script:NetSeries.Points.AddXY($gx, $netY)
         Trim-Series $script:NetSeries
     }
