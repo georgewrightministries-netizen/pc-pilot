@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.3 (Graph plot clearance below titles; network axis headroom - see README)
+Version: 0.10.4 (Network points clamped to the axis ceiling - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.3"
+$script:PilotVersion = "0.10.4"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -690,8 +690,14 @@ function Update-Charts {
     }
     if ($script:NetSeries -and $Sample.NetKBs -ge 0) {
         if ($Sample.NetKBs -gt $script:NetPeakKBs) { $script:NetPeakKBs = $Sample.NetKBs }
-        try { $chart.ChartAreas["Network"].AxisY.Maximum = [math]::Max(10, $script:NetPeakKBs * 1.25) } catch { }
-        [void]$script:NetSeries.Points.AddXY($gx, $Sample.NetKBs)
+        $netMax = [math]::Max(10, $script:NetPeakKBs * 1.25)
+        try { $chart.ChartAreas["Network"].AxisY.Maximum = $netMax } catch { }
+        $netY = $Sample.NetKBs
+        try {
+            $effMax = $chart.ChartAreas["Network"].AxisY.Maximum
+            if ($netY -gt $effMax) { $netY = $effMax }
+        } catch { }
+        [void]$script:NetSeries.Points.AddXY($gx, $netY)
         Trim-Series $script:NetSeries
     }
     if ($script:GpuSeries -and $Sample.GpuPct -ge 0) {
