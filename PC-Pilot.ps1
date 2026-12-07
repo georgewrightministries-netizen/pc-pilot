@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.9.0 (Disk, network, GPU graphs + drive/zone temps - see README)
+Version: 0.10.0 (Processes tab redesign: dark stat tiles - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.9.0"
+$script:PilotVersion = "0.10.0"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -86,6 +86,8 @@ $script:TempCacheTime = $null
 $script:DiskCache = @()
 $script:DiskCacheTime = $null
 $script:ExtraSampleCount = 0
+$script:Tiles = @{}
+$script:TempTileTime = $null
 
 # Processes that must never be ended from this app.
 $script:ProtectedNames = @(
@@ -834,39 +836,78 @@ $tabs = New-Object System.Windows.Forms.TabControl
 $tabs.Location = New-Object System.Drawing.Point(4, 4)
 $tabs.Size = New-Object System.Drawing.Size(1012, 752)
 $form.Controls.Add($tabs)
+$form.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
 $tabMain = New-Object System.Windows.Forms.TabPage
 $tabMain.Text = "Processes"
+$tabMain.BackColor = [System.Drawing.Color]::FromArgb(255, 15, 17, 21)
 $tabs.TabPages.Add($tabMain)
 $tabGraphs = New-Object System.Windows.Forms.TabPage
 $tabGraphs.Text = "Graphs"
 $tabs.TabPages.Add($tabGraphs)
 
-$lblStats = New-Object System.Windows.Forms.Label
-$lblStats.Location = New-Object System.Drawing.Point(12, 10)
-$lblStats.Size = New-Object System.Drawing.Size(980, 24)
-$lblStats.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
-$tabMain.Controls.Add($lblStats)
-
-$barCpu = New-Object System.Windows.Forms.ProgressBar
-$barCpu.Location = New-Object System.Drawing.Point(12, 38)
-$barCpu.Size = New-Object System.Drawing.Size(320, 16)
-$tabMain.Controls.Add($barCpu)
-$barRam = New-Object System.Windows.Forms.ProgressBar
-$barRam.Location = New-Object System.Drawing.Point(344, 38)
-$barRam.Size = New-Object System.Drawing.Size(320, 16)
-$tabMain.Controls.Add($barRam)
-$barDisk = New-Object System.Windows.Forms.ProgressBar
-$barDisk.Location = New-Object System.Drawing.Point(676, 38)
-$barDisk.Size = New-Object System.Drawing.Size(320, 16)
-$tabMain.Controls.Add($barDisk)
-$lblBars = New-Object System.Windows.Forms.Label
-$lblBars.Location = New-Object System.Drawing.Point(12, 56)
-$lblBars.Size = New-Object System.Drawing.Size(980, 18)
-$tabMain.Controls.Add($lblBars)
+$script:Tiles = @{}
+function New-StatTile {
+    param([string]$Key, [string]$Caption, [int]$X, [int]$TileWidth, $BarColor)
+    $pnl = New-Object System.Windows.Forms.Panel
+    $pnl.Location = New-Object System.Drawing.Point($X, 10)
+    $pnl.Size = New-Object System.Drawing.Size($TileWidth, 74)
+    $pnl.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33)
+    $tabMain.Controls.Add($pnl)
+    $cap = New-Object System.Windows.Forms.Label
+    $cap.Location = New-Object System.Drawing.Point(10, 6)
+    $cap.Size = New-Object System.Drawing.Size(($TileWidth - 20), 14)
+    $cap.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
+    $cap.ForeColor = [System.Drawing.Color]::FromArgb(255, 150, 156, 165)
+    $cap.Text = $Caption
+    $pnl.Controls.Add($cap)
+    $val = New-Object System.Windows.Forms.Label
+    $val.Location = New-Object System.Drawing.Point(10, 20)
+    $val.Size = New-Object System.Drawing.Size(($TileWidth - 20), 28)
+    $val.Font = New-Object System.Drawing.Font("Segoe UI", 15, [System.Drawing.FontStyle]::Bold)
+    $val.ForeColor = [System.Drawing.Color]::WhiteSmoke
+    $val.Text = "--"
+    $pnl.Controls.Add($val)
+    $sub = New-Object System.Windows.Forms.Label
+    $sub.Location = New-Object System.Drawing.Point(10, 50)
+    $sub.Size = New-Object System.Drawing.Size(($TileWidth - 20), 14)
+    $sub.Font = New-Object System.Drawing.Font("Segoe UI", 8)
+    $sub.ForeColor = [System.Drawing.Color]::FromArgb(255, 150, 156, 165)
+    $pnl.Controls.Add($sub)
+    $fill = $null
+    if ($null -ne $BarColor) {
+        $track = New-Object System.Windows.Forms.Panel
+        $track.Location = New-Object System.Drawing.Point(10, 66)
+        $track.Size = New-Object System.Drawing.Size(($TileWidth - 20), 4)
+        $track.BackColor = [System.Drawing.Color]::FromArgb(255, 45, 49, 56)
+        $pnl.Controls.Add($track)
+        $fill = New-Object System.Windows.Forms.Panel
+        $fill.Location = New-Object System.Drawing.Point(0, 0)
+        $fill.Size = New-Object System.Drawing.Size(0, 4)
+        $fill.BackColor = $BarColor
+        $track.Controls.Add($fill)
+    }
+    $script:Tiles[$Key] = @{ Panel = $pnl; Value = $val; Sub = $sub; Fill = $fill; TrackWidth = ($TileWidth - 20) }
+}
+function Set-Tile {
+    param([string]$Key, [string]$Value, [string]$Sub, [double]$Pct)
+    $tile = $script:Tiles[$Key]
+    if ($null -eq $tile) { return }
+    $tile.Value.Text = $Value
+    $tile.Sub.Text = $Sub
+    if ($null -ne $tile.Fill) {
+        $w = [int]($tile.TrackWidth * ([math]::Max(0, [math]::Min(100, $Pct)) / 100))
+        $tile.Fill.Size = New-Object System.Drawing.Size($w, 4)
+    }
+}
+New-StatTile "Cpu" "CPU" 12 190 ([System.Drawing.Color]::FromArgb(255, 96, 165, 250))
+New-StatTile "Ram" "RAM" 208 190 ([System.Drawing.Color]::FromArgb(255, 168, 130, 255))
+New-StatTile "Disk" "DISK C:" 404 190 ([System.Drawing.Color]::FromArgb(255, 80, 200, 120))
+New-StatTile "Temp" "DRIVE TEMP" 600 190 $null
+New-StatTile "Uptime" "UPTIME" 796 196 $null
 
 $lv = New-Object System.Windows.Forms.ListView
-$lv.Location = New-Object System.Drawing.Point(12, 80)
-$lv.Size = New-Object System.Drawing.Size(980, 250)
+$lv.Location = New-Object System.Drawing.Point(12, 94)
+$lv.Size = New-Object System.Drawing.Size(980, 236)
 $lv.View = "Details"
 $lv.FullRowSelect = $true
 $lv.MultiSelect = $false
@@ -875,19 +916,38 @@ $lv.MultiSelect = $false
 [void]$lv.Columns.Add("CPU %", 70)
 [void]$lv.Columns.Add("RAM", 90)
 [void]$lv.Columns.Add("Path", 580)
+$lv.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33)
+$lv.ForeColor = [System.Drawing.Color]::WhiteSmoke
+$lv.BorderStyle = "None"
+$lv.OwnerDraw = $true
+$lv.Add_DrawColumnHeader({
+    param($sender, $e)
+    $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 38, 44, 56))
+    $e.Graphics.FillRectangle($brush, $e.Bounds)
+    $flags = [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter
+    [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $e.Header.Text, $e.Font, $e.Bounds, [System.Drawing.Color]::WhiteSmoke, $flags)
+    $brush.Dispose()
+})
+$lv.Add_DrawItem({ param($sender, $e) $e.DrawDefault = $true })
+$lv.Add_DrawSubItem({ param($sender, $e) $e.DrawDefault = $true })
 $tabMain.Controls.Add($lv)
 
 $lblSug = New-Object System.Windows.Forms.Label
 $lblSug.Location = New-Object System.Drawing.Point(12, 336)
 $lblSug.Size = New-Object System.Drawing.Size(300, 18)
-$lblSug.Text = "Suggestions (from the numbers above):"
+$lblSug.Text = "Suggestions  (process CPU: 100% = one full core)"
 $lblSug.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$lblSug.ForeColor = [System.Drawing.Color]::WhiteSmoke
+$lblSug.Size = New-Object System.Drawing.Size(600, 18)
 $tabMain.Controls.Add($lblSug)
 
 $lbSug = New-Object System.Windows.Forms.ListBox
 $lbSug.Location = New-Object System.Drawing.Point(12, 356)
 $lbSug.Size = New-Object System.Drawing.Size(980, 110)
 $lbSug.HorizontalScrollbar = $true
+$lbSug.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33)
+$lbSug.ForeColor = [System.Drawing.Color]::WhiteSmoke
+$lbSug.BorderStyle = "None"
 $tabMain.Controls.Add($lbSug)
 
 function New-PilotButton {
@@ -896,6 +956,12 @@ function New-PilotButton {
     $b.Text = $Text
     $b.Location = New-Object System.Drawing.Point($X, 474)
     $b.Size = New-Object System.Drawing.Size(118, 34)
+    $b.FlatStyle = "Flat"
+    $b.BackColor = [System.Drawing.Color]::FromArgb(255, 38, 44, 56)
+    $b.ForeColor = [System.Drawing.Color]::WhiteSmoke
+    $b.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(255, 90, 96, 105)
+    $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 52, 60, 74)
     $tabMain.Controls.Add($b)
     return $b
 }
@@ -912,12 +978,19 @@ $btnExport = New-Object System.Windows.Forms.Button
 $btnExport.Text = "Export for AI"
 $btnExport.Location = New-Object System.Drawing.Point(12, 514)
 $btnExport.Size = New-Object System.Drawing.Size(180, 34)
+$btnExport.FlatStyle = "Flat"
+$btnExport.BackColor = [System.Drawing.Color]::FromArgb(255, 38, 44, 56)
+$btnExport.ForeColor = [System.Drawing.Color]::WhiteSmoke
+$btnExport.Font = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
+$btnExport.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(255, 96, 165, 250)
+$btnExport.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 52, 60, 74)
 $tabMain.Controls.Add($btnExport)
 
 $lblHistory = New-Object System.Windows.Forms.Label
 $lblHistory.Location = New-Object System.Drawing.Point(204, 522)
 $lblHistory.Size = New-Object System.Drawing.Size(788, 18)
 $lblHistory.Text = "Recording for export: 0 samples kept (last 60 minutes, only while PC Pilot is open)"
+$lblHistory.ForeColor = [System.Drawing.Color]::FromArgb(255, 150, 156, 165)
 $tabMain.Controls.Add($lblHistory)
 
 $txtLog = New-Object System.Windows.Forms.TextBox
@@ -926,6 +999,10 @@ $txtLog.Size = New-Object System.Drawing.Size(980, 152)
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = "Vertical"
+$txtLog.BackColor = [System.Drawing.Color]::FromArgb(255, 23, 26, 33)
+$txtLog.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 176, 186)
+$txtLog.BorderStyle = "None"
+$txtLog.Font = New-Object System.Drawing.Font("Consolas", 9)
 $tabMain.Controls.Add($txtLog)
 
 $pnlCore = New-Object System.Windows.Forms.Panel
@@ -1005,11 +1082,29 @@ function Refresh-Pilot {
     $stats = Get-SystemStats -CpuPct (Get-TotalCpuPct $rows)
     $script:LastStats = $stats
     $script:LastRows = $rows
-    $lblStats.Text = ("CPU {0}%   |   RAM {1}%  ({2} of {3})   |   C: free {4}%  ({5})   |   Uptime {6}d {7}h" -f $stats.CpuPct, $stats.RamPct, (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal), $stats.DiskFreePct, (Format-Bytes $stats.DiskFreeBytes), $stats.UptimeDays, $stats.UptimeHours)
-    $barCpu.Value = [math]::Min(100, [int]$stats.CpuPct)
-    $barRam.Value = [math]::Min(100, [int]$stats.RamPct)
-    $barDisk.Value = [math]::Min(100, [int](100 - $stats.DiskFreePct))
-    $lblBars.Text = "Bars: CPU load  |  RAM used  |  Disk used.  Process CPU: 100% = one full core."
+    Set-Tile "Cpu" ("{0}%" -f $stats.CpuPct) "" $stats.CpuPct
+    Set-Tile "Ram" ("{0}%" -f $stats.RamPct) ("{0} of {1}" -f (Format-Bytes $stats.RamUsed), (Format-Bytes $stats.RamTotal)) $stats.RamPct
+    Set-Tile "Disk" ("{0}% free" -f $stats.DiskFreePct) ("{0} free on C:" -f (Format-Bytes $stats.DiskFreeBytes)) (100 - $stats.DiskFreePct)
+    Set-Tile "Uptime" ("{0}d {1}h" -f $stats.UptimeDays, $stats.UptimeHours) "" -1
+    if (-not $script:TempTileTime -or ((Get-Date) - $script:TempTileTime).TotalSeconds -ge 60) {
+        $script:TempTileTime = Get-Date
+        $tempParts = @()
+        $maxTemp = $null
+        foreach ($d in (Get-DiskInfoCached)) {
+            if ($d.TempC -ge 0) {
+                $tempParts += ("{0} {1}C" -f $d.Name, $d.TempC)
+                if ($null -eq $maxTemp -or $d.TempC -gt $maxTemp) { $maxTemp = $d.TempC }
+            }
+        }
+        $acpiNow = Get-AcpiTempC
+        if ($acpiNow -ge 0) { $tempParts += ("Zone {0}C" -f $acpiNow); if ($null -eq $maxTemp) { $maxTemp = $acpiNow } }
+        if ($tempParts.Count -gt 0) {
+            $script:Tiles["Temp"].Panel.Visible = $true
+            Set-Tile "Temp" ("{0} C" -f $maxTemp) ($tempParts -join "   ") -1
+        } else {
+            $script:Tiles["Temp"].Panel.Visible = $false
+        }
+    }
     $keepPid = $null
     if ($lv.SelectedItems.Count -gt 0) { $keepPid = $lv.SelectedItems[0].Text }
     $lv.BeginUpdate()
