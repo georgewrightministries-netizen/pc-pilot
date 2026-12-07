@@ -23,6 +23,20 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.6.0
+
+The Graphs tab is rebuilt in the layout George pointed to -
+Windows Task Manager's CPU page:
+
+- A **grid of small filled-area graphs**, all visible at once:
+  TOTAL CPU, one per core, and RAM USED. 4 columns on the main PC
+  (14 graphs), 3 on the Mini (6 graphs, larger).
+- No scrolling, no legend, no axis numbers on the small graphs;
+  each cell's header carries its live value ("CORE 8 - 42%").
+- Graphs display the **last 10 minutes** (120 samples) so recent
+  detail stays readable; the 60-minute history behind Export for
+  AI is unchanged.
+
 ## What's new in v0.5.1
 
 Graphs layout fix, from George's screenshot of v0.5.0 on the main
@@ -144,7 +158,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.5.1
+git tag v0.6.0
 git push origin v0.1.0
 ```
 
