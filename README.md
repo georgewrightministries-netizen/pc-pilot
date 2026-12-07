@@ -28,6 +28,18 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.10.5
+
+- **Diagnostic build for the network header overshoot.** The
+  export from the v0.10.4 session cleared the data: network
+  values were all 50-96 KB/s, so no bad value ever reached
+  the chart - the fault is in the axis handling, whose errors
+  have been silently swallowed since v0.9.0. This build logs
+  the network axis operations (value, peak, intended max,
+  actual max read back, and any error text) for the first
+  12 samples and any later error. The log tail rides along
+  in every Export for AI file.
+
 ## What's new in v0.10.4
 
 - **Network spike can no longer paint into the header.** On
@@ -296,7 +308,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.10.4
+git tag v0.10.5
 git push origin v0.1.0
 ```
 
