@@ -23,6 +23,19 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.7.0
+
+Per George's direction, with a dark monitoring-graph example he
+supplied as the reference:
+
+- **Graphs cut in half**: the chart now occupies the top half of
+  the Graphs tab (and follows the window height when resized)
+  instead of filling it.
+- **Dark background**: near-black blue-gray behind and inside the
+  graphs, dark-gray gridlines, light titles, and brighter blue /
+  purple fills so the data carries on the dark ground.
+- The Processes tab is unchanged in this iteration.
+
 ## What's new in v0.6.1
 
 Graphs polish, from George's screenshot of v0.6.0 on the Mini:
@@ -171,7 +184,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.6.1
+git tag v0.7.0
 git push origin v0.1.0
 ```
 
