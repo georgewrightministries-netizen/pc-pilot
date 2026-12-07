@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.5 (Diagnostic: network axis operations logged - see README)
+Version: 0.10.6 (Diagnostic fixed: log lines use the apps real logger - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.5"
+$script:PilotVersion = "0.10.6"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -424,7 +424,7 @@ function Init-ChartSeries {
         $script:GpuSeries = $gs
     }
     $script:ChartsReady = $true
-    Write-Log ("Charts ready: {0} areas, {1} series" -f $chart.ChartAreas.Count, $chart.Series.Count)
+    Show-Log ("Charts ready: {0} areas, {1} series" -f $chart.ChartAreas.Count, $chart.Series.Count)
 }
 
 function Format-Rate {
@@ -700,7 +700,7 @@ function Update-Charts {
             if ($netY -gt $effMax) { $netY = $effMax }
         } catch { $readErr = $_.Exception.Message }
         if ($gx -le 12 -or $setErr -ne "" -or $readErr -ne "") {
-            Write-Log ("NET gx={0} val={1} peak={2} netMax={3} effMax={4} setErr=[{5}] readErr=[{6}]" -f $gx, $Sample.NetKBs, $script:NetPeakKBs, $netMax, $effMax, $setErr, $readErr)
+            Show-Log ("NET gx={0} val={1} peak={2} netMax={3} effMax={4} setErr=[{5}] readErr=[{6}]" -f $gx, $Sample.NetKBs, $script:NetPeakKBs, $netMax, $effMax, $setErr, $readErr)
         }
         [void]$script:NetSeries.Points.AddXY($gx, $netY)
         Trim-Series $script:NetSeries
