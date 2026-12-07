@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.6.0 (Graphs tab rebuilt as a Task Manager style grid - see README)
+Version: 0.6.1 (Graphs polish: titles inside, one CPU color, faint grid - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.6.0"
+$script:PilotVersion = "0.6.1"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -278,7 +278,7 @@ function Init-ChartSeries {
     $areaCount = $coreCount + 2
     if ($areaCount -ge 10) { $cols = 4 } elseif ($areaCount -ge 5) { $cols = 3 } else { $cols = 2 }
     $rows = [math]::Ceiling($areaCount / $cols)
-    $chart.Palette = [System.Windows.Forms.DataVisualization.Charting.ChartColorPalette]::BrightPastel
+    # v0.6.1: no rainbow palette - all CPU graphs share one blue (set per series below); RAM gets one purple.
 
     $areaNames = @("TotalCpu")
     for ($i = 0; $i -lt $coreCount; $i++) { $areaNames += ("Core{0}" -f $i) }
@@ -296,6 +296,9 @@ function Init-ChartSeries {
         $area.AxisY.LabelStyle.Enabled = $false
         $area.AxisX.LabelStyle.Enabled = $false
         $area.AxisX.MajorGrid.Enabled = $false
+        $area.AxisY.MajorGrid.LineColor = [System.Drawing.Color]::Gainsboro
+        $area.AxisY.LineColor = [System.Drawing.Color]::Gray
+        $area.AxisX.LineColor = [System.Drawing.Color]::Gray
         $col = $a % $cols
         $row = [math]::Floor($a / $cols)
         $area.Position.Auto = $false
@@ -314,7 +317,7 @@ function Init-ChartSeries {
         $title.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
         $title.Alignment = [System.Drawing.ContentAlignment]::TopLeft
         $title.DockedToChartArea = $areaNames[$a]
-        $title.IsDockedInsideChartArea = $false
+        $title.IsDockedInsideChartArea = $true
         $chart.Titles.Add($title)
         $titleList += $title
     }
@@ -326,6 +329,9 @@ function Init-ChartSeries {
     $s.ChartArea = "TotalCpu"
     $s.XValueType = $dt
     $s.IsVisibleInLegend = $false
+    $s.Color = [System.Drawing.Color]::FromArgb(110, 65, 140, 240)
+    $s.BorderColor = [System.Drawing.Color]::FromArgb(255, 65, 140, 240)
+    $s.BorderWidth = 1
     $chart.Series.Add($s)
     $script:CpuSeriesTotal = $s
     $list = @()
@@ -336,6 +342,9 @@ function Init-ChartSeries {
         $cs.ChartArea = ("Core{0}" -f $i)
         $cs.XValueType = $dt
         $cs.IsVisibleInLegend = $false
+        $cs.Color = [System.Drawing.Color]::FromArgb(110, 65, 140, 240)
+        $cs.BorderColor = [System.Drawing.Color]::FromArgb(255, 65, 140, 240)
+        $cs.BorderWidth = 1
         $chart.Series.Add($cs)
         $list += $cs
     }
@@ -346,6 +355,9 @@ function Init-ChartSeries {
     $rs.ChartArea = "Ram"
     $rs.XValueType = $dt
     $rs.IsVisibleInLegend = $false
+    $rs.Color = [System.Drawing.Color]::FromArgb(110, 140, 90, 200)
+    $rs.BorderColor = [System.Drawing.Color]::FromArgb(255, 140, 90, 200)
+    $rs.BorderWidth = 1
     $chart.Series.Add($rs)
     $script:RamSeries = $rs
     $script:ChartsReady = $true
