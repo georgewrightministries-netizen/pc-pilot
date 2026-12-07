@@ -39,7 +39,7 @@ Usage:
       (writes a pc-pilot-report-*.txt snapshot, like PC Check)
 
 Author: Bobby for George Wright - 2026-12-06
-Version: 0.10.7 (Real fix: plot clearance + network headroom - the axis was innocent - see README)
+Version: 0.10.8 (Headroom on every graph: no trace can reach its title - see README)
 #>
 
 param(
@@ -47,7 +47,7 @@ param(
 )
 
 $ErrorActionPreference = "SilentlyContinue"
-$script:PilotVersion = "0.10.7"
+$script:PilotVersion = "0.10.8"
 $script:PrevCpu = @{}
 $script:PrevTime = $null
 $script:LogPath = Join-Path $PSScriptRoot "pc-pilot-log.txt"
@@ -318,7 +318,7 @@ function Init-ChartSeries {
         $area = New-Object System.Windows.Forms.DataVisualization.Charting.ChartArea
         $area.Name = $areaNames[$a]
         $area.AxisY.Minimum = 0
-        $area.AxisY.Maximum = 100
+        $area.AxisY.Maximum = 120
         $area.AxisX.Minimum = 0
         $area.AxisX.Maximum = 120
         $area.AxisY.LabelStyle.Enabled = $false
@@ -337,9 +337,9 @@ function Init-ChartSeries {
         $area.Position.Height = (100 / $rows) - 0.6
         $area.InnerPlotPosition.Auto = $false
         $area.InnerPlotPosition.X = 3
-        $area.InnerPlotPosition.Y = 30
+        $area.InnerPlotPosition.Y = 32
         $area.InnerPlotPosition.Width = 94
-        $area.InnerPlotPosition.Height = 64
+        $area.InnerPlotPosition.Height = 60
         $chart.ChartAreas.Add($area)
         $title = New-Object System.Windows.Forms.DataVisualization.Charting.Title
         $title.Text = $labels[$a]
@@ -674,15 +674,15 @@ function Update-Charts {
     }
     $totalVal = $Sample.CpuPct
     if ($null -ne $Sample.CounterTotal) { $totalVal = $Sample.CounterTotal }
-    [void]$script:CpuSeriesTotal.Points.AddXY($gx, $totalVal)
+    [void]$script:CpuSeriesTotal.Points.AddXY($gx, [math]::Min(100, $totalVal))
     Trim-Series $script:CpuSeriesTotal
     for ($i = 0; $i -lt $script:CoreSeries.Count; $i++) {
         if ($i -lt $Sample.Cores.Count) {
-            [void]$script:CoreSeries[$i].Points.AddXY($gx, $Sample.Cores[$i])
+            [void]$script:CoreSeries[$i].Points.AddXY($gx, [math]::Min(100, $Sample.Cores[$i]))
             Trim-Series $script:CoreSeries[$i]
         }
     }
-    [void]$script:RamSeries.Points.AddXY($gx, $Sample.RamPct)
+    [void]$script:RamSeries.Points.AddXY($gx, [math]::Min(100, $Sample.RamPct))
     Trim-Series $script:RamSeries
     if ($script:DiskSeries -and $Sample.DiskPct -ge 0) {
         [void]$script:DiskSeries.Points.AddXY($gx, $Sample.DiskPct)
