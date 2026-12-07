@@ -23,6 +23,22 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.8.0
+
+**Click any graph to inspect it.** The bottom half of the Graphs
+tab is now an inspection panel:
+
+- Clicking a core graph highlights it and lists the processes
+  using CPU in the latest sample that are **allowed to run on
+  that core**, with each process's CPU %, RAM, and its affinity
+  ("All cores" or the specific cores). Windows moves threads
+  between cores many times a second, so no process lives on one
+  core - the panel says so plainly and shows what is knowable.
+- Clicking TOTAL CPU shows the top CPU processes unfiltered.
+- Clicking RAM USED shows the top processes by memory.
+- The panel refreshes with every sample while a graph is
+  selected.
+
 ## What's new in v0.7.0
 
 Per George's direction, with a dark monitoring-graph example he
@@ -184,7 +200,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.7.0
+git tag v0.8.0
 git push origin v0.1.0
 ```
 
