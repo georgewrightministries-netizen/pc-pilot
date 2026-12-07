@@ -23,6 +23,19 @@ Headless snapshot (like the old PC Check report):
 powershell -ExecutionPolicy Bypass -File .\PC-Pilot.ps1 -Snapshot
 ```
 
+## What's new in v0.3.0
+
+An **Export for AI** button. While PC Pilot runs, it keeps a light
+rolling record (one sample every ~5 seconds, last 60 minutes):
+CPU %, RAM %, disk free %, and the top 5 processes by CPU and RAM.
+Clicking **Export for AI** writes one Markdown file beside the app,
+`pc-pilot-export-<date>-<time>.md`, with the machine's specs, the
+recording period, average and peak CPU/RAM, the top processes and
+suggestions at export time, the full time series as an embedded CSV
+table, and the recent action log. Upload that single file to any AI
+and ask it to analyze your PC's performance. Nothing is recorded
+while PC Pilot is closed.
+
 ## What's new in v0.2.0
 
 v0.1.0's refresh did too much work on the window's own thread every
@@ -88,7 +101,7 @@ Pushing a version tag builds and publishes the release automatically —
 nobody has to build or upload a package by hand:
 
 ```
-git tag v0.2.0
+git tag v0.3.0
 git push origin v0.1.0
 ```
 
